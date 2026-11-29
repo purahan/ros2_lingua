@@ -39,7 +39,7 @@ TEST(CapabilityTest, ParameterToJson) {
   p.type = "float";
   p.description = "Movement speed";
   p.required = false;
-  p.default_value = "0.5";
+  p.default_value = 0.5;
 
   auto j = p.to_json();
 
@@ -47,7 +47,53 @@ TEST(CapabilityTest, ParameterToJson) {
   EXPECT_EQ(j["type"], "float");
   EXPECT_EQ(j["description"], "Movement speed");
   EXPECT_EQ(j["required"], false);
-  EXPECT_EQ(j["default"], "0.5");
+  EXPECT_EQ(j["default"], 0.5);
+  EXPECT_TRUE(j["minimum"].is_null());
+  EXPECT_TRUE(j["maximum"].is_null());
+  EXPECT_TRUE(j["enum"].is_null());
+}
+
+TEST(CapabilityTest, ParameterDefaultKeepsItsJsonType) {
+  lingua::CapabilityParameter p;
+  p.name = "flag";
+  p.type = "bool";
+  p.description = "A flag";
+  p.default_value = true;
+  EXPECT_EQ(p.to_json()["default"], true);
+
+  // A string default still serialises as a string
+  p.type = "string";
+  p.default_value = "auto";
+  EXPECT_EQ(p.to_json()["default"], "auto");
+
+  // An empty string still means "no default"
+  p.default_value = "";
+  EXPECT_TRUE(p.to_json()["default"].is_null());
+}
+
+TEST(CapabilityTest, ParameterConstraintsToJson) {
+  lingua::CapabilityParameter speed;
+  speed.name = "speed";
+  speed.type = "float";
+  speed.description = "Speed fraction";
+  speed.minimum = 0.1;
+  speed.maximum = 1.0;
+
+  auto j = speed.to_json();
+  EXPECT_DOUBLE_EQ(j["minimum"].get<double>(), 0.1);
+  EXPECT_DOUBLE_EQ(j["maximum"].get<double>(), 1.0);
+  EXPECT_TRUE(j["enum"].is_null());
+
+  lingua::CapabilityParameter location;
+  location.name = "location";
+  location.type = "string";
+  location.description = "Where";
+  location.enum_values = {"table", "door"};
+
+  j = location.to_json();
+  ASSERT_TRUE(j["enum"].is_array());
+  EXPECT_EQ(j["enum"], nlohmann::json::array({"table", "door"}));
+  EXPECT_TRUE(j["minimum"].is_null());
 }
 
 TEST(CapabilityTest, ParameterDefaultNull) {

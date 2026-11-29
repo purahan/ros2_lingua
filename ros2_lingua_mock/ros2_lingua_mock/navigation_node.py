@@ -77,18 +77,18 @@ class MockNavigationNode(LinguaMixin, LinguaActionServer, Node):
                     CapabilityParameter(
                         name="location_name",
                         type="string",
-                        description=(
-                            "Name of the destination. Known locations: "
-                            + ", ".join(LOCATION_WALK_TIMES.keys())
-                        ),
+                        description="Name of the destination",
                         required=True,
+                        enum=list(LOCATION_WALK_TIMES),
                     ),
                     CapabilityParameter(
                         name="speed",
                         type="float",
-                        description="Speed as fraction of maximum (0.1 - 1.0)",
+                        description="Speed as a fraction of maximum",
                         required=False,
                         default=0.5,
+                        minimum=0.1,
+                        maximum=1.0,
                     ),
                 ],
                 preconditions=["robot_is_balanced"],

@@ -50,12 +50,17 @@ class CapabilityParameter:
     """
     Describes a single input parameter for a capability.
 
+    Optional constraints, enforced by ParameterValidator and shown to the LLM:
+        minimum / maximum: inclusive bounds, for float and int parameters
+        enum:              the allowed values, for string, float, int and bool parameters
+
     Example:
         CapabilityParameter(
             name="location_name",
             type="string",
-            description="Named location to walk to, e.g. 'table', 'door'",
-            required=True
+            description="Named location to walk to",
+            required=True,
+            enum=["table", "door"],
         )
     """
 
@@ -64,6 +69,19 @@ class CapabilityParameter:
     description: str
     required: bool = True
     default: Any | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+    enum: list[Any] | None = None
+
+    def validate(self, capability_name: str = "") -> None:
+        """Raises ValueError if the constraints or the default are malformed."""
+        # Imported here: the validator module imports this one.
+        from .validator import check_parameter_definition
+
+        error = check_parameter_definition(self)
+        if error:
+            owner = f"Capability '{capability_name}': " if capability_name else ""
+            raise ValueError(f"{owner}parameter '{self.name}': {error}")
 
     def to_dict(self) -> dict:
         return {
@@ -72,6 +90,9 @@ class CapabilityParameter:
             "description": self.description,
             "required": self.required,
             "default": self.default,
+            "minimum": self.minimum,
+            "maximum": self.maximum,
+            "enum": self.enum,
         }
 
     @classmethod
@@ -82,7 +103,23 @@ class CapabilityParameter:
             description=data["description"],
             required=data.get("required", True),
             default=data.get("default"),
+            minimum=data.get("minimum"),
+            maximum=data.get("maximum"),
+            enum=data.get("enum"),
         )
+
+    def constraint_description(self) -> str:
+        """The constraints in words, e.g. "range 0.1 to 1.0", or "" if there are none."""
+        parts = []
+        if self.minimum is not None and self.maximum is not None:
+            parts.append(f"range {self.minimum} to {self.maximum}")
+        elif self.minimum is not None:
+            parts.append(f"minimum {self.minimum}")
+        elif self.maximum is not None:
+            parts.append(f"maximum {self.maximum}")
+        if self.enum is not None:
+            parts.append("one of: " + ", ".join(json.dumps(v) for v in self.enum))
+        return "; ".join(parts)
 
 
 @dataclass
@@ -150,6 +187,8 @@ class Capability:
             raise ValueError(
                 f"Capability '{self.name}' must define either ros_action or ros_service."
             )
+        for parameter in self.parameters:
+            parameter.validate(self.name)
 
     def to_dict(self) -> dict:
         return {
@@ -198,7 +237,9 @@ class Capability:
             lines.append("  parameters:")
             for p in self.parameters:
                 req = "required" if p.required else f"optional (default: {p.default})"
-                lines.append(f"    - {p.name} ({p.type}, {req}): {p.description}")
+                constraints = p.constraint_description()
+                constraints = f", {constraints}" if constraints else ""
+                lines.append(f"    - {p.name} ({p.type}, {req}{constraints}): {p.description}")
         if self.preconditions:
             lines.append(f"  requires: {', '.join(self.preconditions)}")
         if self.postconditions:

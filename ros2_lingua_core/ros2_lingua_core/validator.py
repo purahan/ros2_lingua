@@ -12,6 +12,8 @@ Design principles:
 - ROS message types (geometry_msgs/Pose etc.) pass through unchecked
   since we can't validate their structure without ROS
 
+Constraints (minimum, maximum, enum) are checked after coercion.
+
 Type coercion rules:
   "string"          → str (always coercible)
   "float"/"double"  → float (coerces int, numeric str; rejects non-numeric, non-finite, bool)
@@ -21,6 +23,7 @@ Type coercion rules:
   anything else     → pass through unchanged (ROS message types etc.)
 """
 
+import json
 import math
 from typing import Any
 
@@ -41,6 +44,9 @@ _NATIVE_TYPES = {
     "list",
     "array",
 }
+
+_NUMERIC_TYPES = {"float", "double", "int", "integer"}
+_ENUM_TYPES = {"string", "str", "float", "double", "int", "integer", "bool", "boolean"}
 
 
 class ParameterValidator:
@@ -94,6 +100,8 @@ class ParameterValidator:
                     continue
 
             coerced, error = self._coerce(value, param_def)
+            if not error:
+                error = self._check_constraints(coerced, param_def)
             if error:
                 failures.append(f"'{param_def.name}': {error}")
             else:
@@ -168,6 +176,70 @@ class ParameterValidator:
                 validated_steps.append(step)  # keep original on failure
 
         return validated_steps, all_failures
+
+    # ------------------------------------------------------------------
+    # Constraints
+    # ------------------------------------------------------------------
+
+    def _check_constraints(self, value: Any, param_def: CapabilityParameter) -> str | None:
+        """Check a coerced value against minimum, maximum and enum. Returns an error or None."""
+        if param_def.minimum is not None and value < param_def.minimum:
+            return f"{value!r} is below the minimum ({param_def.minimum})"
+        if param_def.maximum is not None and value > param_def.maximum:
+            return f"{value!r} is above the maximum ({param_def.maximum})"
+        if param_def.enum is not None:
+            allowed = [self._coerce(v, param_def)[0] for v in param_def.enum]
+            if value not in allowed:
+                choices = ", ".join(json.dumps(v) for v in param_def.enum)
+                return f"{value!r} is not one of: {choices}"
+        return None
+
+    def check_definition(self, param_def: CapabilityParameter) -> str | None:
+        """
+        Check a parameter's constraints, and its default against them.
+        Returns an error message, or None if the definition is valid.
+        Definitions without constraints are not checked.
+        """
+        minimum, maximum, enum = param_def.minimum, param_def.maximum, param_def.enum
+        if minimum is None and maximum is None and enum is None:
+            return None
+
+        expected = param_def.type.lower().strip()
+        if "/" in param_def.type:
+            expected = ""  # ROS message types can't be constrained
+
+        for label, bound in (("minimum", minimum), ("maximum", maximum)):
+            if bound is None:
+                continue
+            if expected not in _NUMERIC_TYPES:
+                return f"{label} only applies to float and int parameters"
+            if isinstance(bound, bool) or not isinstance(bound, (int, float)):
+                return f"{label} must be a number, got {bound!r}"
+            if not math.isfinite(bound):
+                return f"{label} must be finite, got {bound!r}"
+        if minimum is not None and maximum is not None and minimum > maximum:
+            return f"minimum ({minimum}) is greater than maximum ({maximum})"
+
+        if enum is not None:
+            if expected not in _ENUM_TYPES:
+                return "enum only applies to string, float, int and bool parameters"
+            if not isinstance(enum, list) or not enum:
+                return "enum must be a non-empty list of allowed values"
+            for entry in enum:
+                coerced, error = self._coerce(entry, param_def)
+                if not error:
+                    error = self._check_constraints(coerced, param_def)
+                if error:
+                    return f"enum value {entry!r}: {error}"
+
+        # Defaults are used without validation when a parameter is omitted
+        if param_def.default is not None:
+            coerced, error = self._coerce(param_def.default, param_def)
+            if not error:
+                error = self._check_constraints(coerced, param_def)
+            if error:
+                return f"default {param_def.default!r}: {error}"
+        return None
 
     # ------------------------------------------------------------------
     # Type coercion
@@ -274,8 +346,6 @@ class ParameterValidator:
         if isinstance(value, list):
             return value, None
         if isinstance(value, str):
-            import json
-
             try:
                 parsed = json.loads(value)
                 if isinstance(parsed, list):
@@ -306,3 +376,8 @@ def validate_parameters(
         ParameterValidator().validate(capability, parameters)
     """
     return _default_validator.validate(capability, parameters, strict=strict)
+
+
+def check_parameter_definition(param_def: CapabilityParameter) -> str | None:
+    """Module-level helper for CapabilityParameter.validate()."""
+    return _default_validator.check_definition(param_def)

@@ -284,7 +284,7 @@ from ros2_lingua_core import Capability, CapabilityParameter, Tags
 navigate = Capability(
     # Identity: used in plans and LLM prompts
     name="navigate_to_location",
-    description="Moves the robot to a named location. Known locations: table, door, dock.",
+    description="Moves the robot to a named location.",
     # ROS 2 interface: exactly one of these
     ros_action="robot/navigate_to_pose",  # or ros_service=
     # Input parameters
@@ -292,8 +292,18 @@ navigate = Capability(
         CapabilityParameter(
             name="location_name",
             type="string",
-            description="Where to go, e.g. 'table', 'door', 'charging_dock'",
+            description="Where to go",
             required=True,
+            enum=["table", "door", "charging_dock"],  # only these values are accepted
+        ),
+        CapabilityParameter(
+            name="speed",
+            type="float",
+            description="Speed as a fraction of maximum",
+            required=False,
+            default=0.5,
+            minimum=0.1,  # inclusive bounds
+            maximum=1.0,
         ),
     ],
     # Preconditions: must be true before this can run
@@ -305,7 +315,9 @@ navigate = Capability(
 )
 ```
 
-> **Write `description` for the LLM, not for humans.** These fields are injected directly into the LLM prompt. Be specific. Mention example values and constraints. The more precise the description, the better the grounding quality.
+> **Write `description` for the LLM, not for humans.** These fields are injected directly into the LLM prompt. Be specific. Mention example values. The more precise the description, the better the grounding quality.
+
+**Parameter constraints are enforced, not just described.** `minimum` and `maximum` (for `float` and `int` parameters) and `enum` (for `string`, `float`, `int` and `bool` parameters) are shown to the LLM and checked by `ParameterValidator`. A value outside them makes the plan infeasible, so `speed=1e9` never reaches the robot. Registration fails if the constraints are malformed or the default doesn't satisfy them. In C++ the fields are `minimum`, `maximum` and `enum_values`.
 
 ### Standard Tags
 

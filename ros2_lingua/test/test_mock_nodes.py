@@ -207,6 +207,13 @@ class TestMockNodes(unittest.TestCase):
         cap = caps.get("navigate_to_location", {})
         self.assertIn("robot_is_balanced", cap.get("preconditions", []))
 
+    def test_04b_navigate_parameters_are_constrained(self):
+        """The speed range and known locations reach the registry (issue #33)."""
+        caps = self.node.get_capabilities()
+        params = {p["name"]: p for p in caps["navigate_to_location"]["parameters"]}
+        self.assertEqual((params["speed"]["minimum"], params["speed"]["maximum"]), (0.1, 1.0))
+        self.assertIn("table", params["location_name"]["enum"])
+
     def test_05_manipulation_capabilities(self):
         """Manipulation capabilities should have manipulation tags."""
         caps = self.node.get_capabilities()

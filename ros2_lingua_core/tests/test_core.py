@@ -1819,6 +1819,140 @@ class TestParameterValidation:
         assert plan.steps[0].parameters["speed"] == "fast"
 
 
+class TestParameterConstraints:
+    """minimum / maximum / enum on CapabilityParameter (issue #33)."""
+
+    @staticmethod
+    def _cap(*params):
+        return Capability(name="move", description="d", ros_action="a/m", parameters=list(params))
+
+    @staticmethod
+    def _speed(**kwargs):
+        kwargs.setdefault("minimum", 0.1)
+        kwargs.setdefault("maximum", 1.0)
+        return CapabilityParameter("speed", "float", "Speed fraction", **kwargs)
+
+    @staticmethod
+    def _location(**kwargs):
+        kwargs.setdefault("enum", ["table", "door"])
+        return CapabilityParameter("location", "string", "Where", **kwargs)
+
+    # ── Enforcement ────────────────────────────────────────────
+
+    @pytest.mark.parametrize("value", [0.1, 0.5, 1.0, "0.7", 1])
+    def test_value_in_range_passes(self, value):
+        from ros2_lingua_core import ParameterValidator
+
+        result = ParameterValidator().validate(self._cap(self._speed()), {"speed": value})
+        assert result["speed"] == float(value)
+
+    @pytest.mark.parametrize(
+        ("value", "message"),
+        [(1e9, r"above the maximum \(1.0\)"), (0.0, r"below the minimum \(0.1\)"), ("2", "above")],
+    )
+    def test_value_out_of_range_fails(self, value, message):
+        from ros2_lingua_core import ParameterValidationError, ParameterValidator
+
+        with pytest.raises(ParameterValidationError, match=message):
+            ParameterValidator().validate(self._cap(self._speed()), {"speed": value})
+
+    def test_one_sided_bound(self):
+        from ros2_lingua_core import ParameterValidationError, ParameterValidator
+
+        cap = self._cap(CapabilityParameter("count", "int", "How many", minimum=1))
+        assert ParameterValidator().validate(cap, {"count": 500}) == {"count": 500}
+        with pytest.raises(ParameterValidationError, match="below the minimum"):
+            ParameterValidator().validate(cap, {"count": 0})
+
+    def test_enum_value_passes_and_unknown_fails(self):
+        from ros2_lingua_core import ParameterValidationError, ParameterValidator
+
+        cap = self._cap(self._location())
+        assert ParameterValidator().validate(cap, {"location": "door"}) == {"location": "door"}
+        with pytest.raises(ParameterValidationError, match='not one of: "table", "door"'):
+            ParameterValidator().validate(cap, {"location": "moon"})
+
+    def test_numeric_enum_compares_coerced_values(self):
+        from ros2_lingua_core import ParameterValidationError, ParameterValidator
+
+        cap = self._cap(CapabilityParameter("gear", "int", "Gear", enum=[1, 2, 3]))
+        assert ParameterValidator().validate(cap, {"gear": "2"}) == {"gear": 2}
+        with pytest.raises(ParameterValidationError):
+            ParameterValidator().validate(cap, {"gear": 4})
+
+    def test_out_of_range_llm_value_makes_plan_infeasible(self):
+        registry = CapabilityRegistry()
+        registry.register(self._cap(self._speed(required=True)))
+        response = json.dumps(
+            {"feasible": True, "steps": [{"capability_name": "move", "parameters": {"speed": 1e9}}]}
+        )
+        plan = GroundingEngine(registry, MockBackend(response)).ground("move fast")
+        assert plan.feasible is False
+        assert "above the maximum" in plan.reason
+
+    # ── Definitions ────────────────────────────────────────────
+
+    @pytest.mark.parametrize(
+        ("param", "message"),
+        [
+            (CapabilityParameter("p", "string", "d", minimum=1), "only applies to float and int"),
+            (CapabilityParameter("p", "bool", "d", maximum=1), "only applies to float and int"),
+            (CapabilityParameter("p", "float", "d", minimum=True), "must be a number"),
+            (CapabilityParameter("p", "float", "d", maximum=float("inf")), "must be finite"),
+            (CapabilityParameter("p", "float", "d", minimum=2, maximum=1), "greater than maximum"),
+            (CapabilityParameter("p", "float", "d", enum=[]), "non-empty list"),
+            (CapabilityParameter("p", "list", "d", enum=[["a"]]), "enum only applies"),
+            (CapabilityParameter("p", "geometry_msgs/Pose", "d", minimum=0), "only applies"),
+            (CapabilityParameter("p", "int", "d", enum=[1, "two"]), "enum value 'two'"),
+            (CapabilityParameter("p", "int", "d", enum=[1, 9], maximum=5), "enum value 9"),
+            (
+                CapabilityParameter("p", "float", "d", False, 2.0, minimum=0, maximum=1),
+                "default 2.0",
+            ),
+            (CapabilityParameter("p", "string", "d", False, "x", enum=["a"]), "default 'x'"),
+        ],
+    )
+    def test_invalid_definition_is_rejected_at_registration(self, param, message):
+        with pytest.raises(ValueError, match=message):
+            CapabilityRegistry().register(self._cap(param))
+
+    def test_definition_without_constraints_is_not_checked(self):
+        # Mistyped defaults were accepted before #33; constraints don't change that.
+        CapabilityRegistry().register(
+            self._cap(CapabilityParameter("p", "float", "d", False, "fast"))
+        )
+
+    def test_omitted_parameter_gets_its_valid_default(self):
+        from ros2_lingua_core import ParameterValidator
+
+        cap = self._cap(self._speed(required=False, default=0.5))
+        assert ParameterValidator().validate(cap, {}) == {"speed": 0.5}
+
+    # ── Wire format and prompt ─────────────────────────────────
+
+    def test_round_trip(self):
+        cap = self._cap(self._speed(), self._location())
+        restored = Capability.from_json(cap.to_json())
+        assert restored.parameters[0].minimum == 0.1
+        assert restored.parameters[0].maximum == 1.0
+        assert restored.parameters[1].enum == ["table", "door"]
+
+    def test_old_json_still_parses(self):
+        data = {"name": "speed", "type": "float", "description": "d", "default": 0.5}
+        param = CapabilityParameter.from_dict(data)
+        assert param.minimum is None and param.maximum is None and param.enum is None
+
+    def test_constraints_are_shown_to_the_llm(self):
+        description = self._cap(
+            self._speed(),
+            self._location(),
+            CapabilityParameter("count", "int", "How many", maximum=3),
+        ).to_llm_description()
+        assert "speed (float, required, range 0.1 to 1.0)" in description
+        assert 'location (string, required, one of: "table", "door")' in description
+        assert "count (int, required, maximum 3)" in description
+
+
 # ------------------------------------------------------------------
 # Recovery Planner tests
 # ------------------------------------------------------------------

@@ -19,12 +19,22 @@
 namespace lingua {
 
 /// Describes a single input parameter for a capability.
+///
+/// The optional constraints are enforced by the grounding node, which also
+/// rejects a registration whose constraints or default are malformed:
+///   minimum / maximum: inclusive bounds, for float and int parameters
+///   enum_values:       the allowed values, for string, float, int and bool parameters
 struct CapabilityParameter {
   std::string name;
   std::string type;         // "string" | "float" | "int" | "bool" | etc.
   std::string description;
   bool required = true;
-  std::string default_value;  // empty string if none
+  // Any JSON value, e.g. 0.5, "auto" or true. Null (the default) means no
+  // default; an empty string also means no default, as it did before.
+  nlohmann::json default_value;
+  std::optional<double> minimum = std::nullopt;
+  std::optional<double> maximum = std::nullopt;
+  std::vector<nlohmann::json> enum_values = {};  // empty: no restriction ("enum" in JSON)
 
   nlohmann::json to_json() const {
     nlohmann::json j;
@@ -32,11 +42,12 @@ struct CapabilityParameter {
     j["type"] = type;
     j["description"] = description;
     j["required"] = required;
-    if (!default_value.empty()) {
-      j["default"] = default_value;
-    } else {
-      j["default"] = nullptr;
-    }
+    const bool no_default = default_value.is_null() ||
+      (default_value.is_string() && default_value.get<std::string>().empty());
+    j["default"] = no_default ? nlohmann::json(nullptr) : default_value;
+    j["minimum"] = minimum ? nlohmann::json(*minimum) : nlohmann::json(nullptr);
+    j["maximum"] = maximum ? nlohmann::json(*maximum) : nlohmann::json(nullptr);
+    j["enum"] = enum_values.empty() ? nlohmann::json(nullptr) : nlohmann::json(enum_values);
     return j;
   }
 };

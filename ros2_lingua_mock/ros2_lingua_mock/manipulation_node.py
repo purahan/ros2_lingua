@@ -88,9 +88,10 @@ class MockManipulationNode(LinguaMixin, LinguaActionServer, Node):
                     CapabilityParameter(
                         name="arm",
                         type="string",
-                        description="Which arm to use: 'left', 'right', or 'auto'",
+                        description="Which arm to use",
                         required=False,
                         default="auto",
+                        enum=["left", "right", "auto"],
                     ),
                 ],
                 preconditions=["robot_at_location", "object_in_view", "arm_is_free"],
@@ -132,9 +133,10 @@ class MockManipulationNode(LinguaMixin, LinguaActionServer, Node):
                     CapabilityParameter(
                         name="hand",
                         type="string",
-                        description="Which hand to wave with: 'left', 'right'",
+                        description="Which hand to wave with",
                         required=False,
                         default="right",
+                        enum=["left", "right"],
                     ),
                 ],
                 preconditions=["robot_is_balanced", "arm_is_free"],

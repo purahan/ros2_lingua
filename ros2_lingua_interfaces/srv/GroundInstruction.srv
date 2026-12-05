@@ -2,12 +2,18 @@ string instruction
 # Only offer the LLM capabilities with at least one of these tags (untagged
 # capabilities are always offered). An empty list means no filter.
 string[] tag_filter
+# Return the plan without sending it to the dispatcher, e.g. to show it to a
+# person first; run it later with the lingua/execute action. The grounding
+# node's auto_execute:=false makes every request plan-only.
+bool plan_only
 ---
-# False if the plan is infeasible, or if it is feasible but no dispatcher was
-# listening to receive it (message says which; plan_json is set either way).
+# False if the plan is infeasible, or if it was meant to run but no dispatcher
+# was listening to receive it (message says which; plan_json is set either way).
 bool success
 string plan_json
 string message
 # ID of the generated plan; it also appears in plan_json and in every
 # ExecutionStatus for this plan. Empty when grounding raised an error.
 string plan_id
+# True if the plan was sent to the dispatcher on lingua/current_plan
+bool dispatched

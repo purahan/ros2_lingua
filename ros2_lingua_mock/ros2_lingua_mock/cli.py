@@ -7,10 +7,12 @@ and for listing currently registered robot capabilities.
 Usage:
     ros2 run ros2_lingua_mock cli ground "go to the table and pick up the bottle"
     ros2 run ros2_lingua_mock cli ground --tag navigation --tag speech "go to the door and say hi"
+    ros2 run ros2_lingua_mock cli ground --yes "wave"
     ros2 run ros2_lingua_mock cli list-capabilities [--namespace NS] [--tag TAG]
 
-Prints the resulting plan in a human-readable format and shows
-live execution status as the dispatcher works through the steps.
+Prints the resulting plan in a human-readable format, asks "Execute? [y/N]"
+(skipped with --yes), then runs it through the lingua/execute action and
+shows live execution status as the dispatcher works through the steps.
 """
 
 import argparse
@@ -22,10 +24,12 @@ import time
 
 import rclpy
 import rclpy.utilities
+from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 
+from ros2_lingua_interfaces.action import ExecutePlan
 from ros2_lingua_interfaces.msg import ExecutionStatus
 from ros2_lingua_interfaces.srv import GroundInstruction
 
@@ -62,6 +66,8 @@ class LinguaCLI(Node):
         namespace: str = "",
         grounding_timeout: float = DEFAULT_GROUNDING_TIMEOUT,
         tag_filter: list[str] | None = None,
+        assume_yes: bool = False,
+        input_fn=input,
     ) -> None:
         super().__init__("lingua_cli")
         if not math.isfinite(grounding_timeout) or grounding_timeout <= 0:
@@ -69,6 +75,8 @@ class LinguaCLI(Node):
         self._instruction = instruction
         self._tag_filter = list(tag_filter or [])
         self._grounding_timeout = grounding_timeout
+        self._assume_yes = assume_yes
+        self._input = input_fn
         self._done = False
         # Only statuses for this plan are shown. The dispatcher can report
         # before the grounding response arrives, so earlier ones are held.
@@ -80,6 +88,8 @@ class LinguaCLI(Node):
         self._service_name = f"{prefix}/lingua/ground"
 
         self._client = self.create_client(GroundInstruction, self._service_name)
+        self._execute_name = f"{prefix}/lingua/execute"
+        self._execute_client = ActionClient(self, ExecutePlan, self._execute_name)
         self._status_sub = self.create_subscription(
             ExecutionStatus, f"{prefix}/lingua/execution_status", self._handle_status, 10
         )
@@ -100,6 +110,8 @@ class LinguaCLI(Node):
         request = GroundInstruction.Request()
         request.instruction = self._instruction
         request.tag_filter = self._tag_filter
+        # Show the plan first; it runs only once confirmed, via lingua/execute
+        request.plan_only = True
 
         print("⏳  Sending to grounding engine...")
         future = self._client.call_async(request)
@@ -141,12 +153,54 @@ class LinguaCLI(Node):
             if step.get("rationale") and "Auto-inserted" not in step["rationale"]:
                 print(f"       reason: {step['rationale']}")
 
-        print("\n🚀  Dispatching to robot...\n")
-        self._follow_plan(result.plan_id)
+        print()
+        if not self._confirm():
+            print("🛑  Not executed.\n")
+            return
+        self._execute(result.plan_json, result.plan_id)
 
-        timeout = time.time() + 60.0
-        while time.time() < timeout and not self._done:
+    def _confirm(self) -> bool:
+        """Ask before the robot moves, unless --yes was given. Anything but y/yes is no."""
+        if self._assume_yes:
+            return True
+        try:
+            answer = self._input("❓  Execute? [y/N] ")
+        except EOFError:  # no terminal to ask on
+            answer = ""
+        return answer.strip().lower() in ("y", "yes")
+
+    def _execute(self, plan_json: str, plan_id: str) -> None:
+        """Run the plan via lingua/execute and report progress until it ends."""
+        if not self._execute_client.wait_for_server(timeout_sec=5.0):
+            print(f"❌  {self._execute_name} action not found. Is the dispatcher running?")
+            return
+
+        print("\n🚀  Dispatching to robot...\n")
+        self._follow_plan(plan_id)
+        send_future = self._execute_client.send_goal_async(ExecutePlan.Goal(plan_json=plan_json))
+        rclpy.spin_until_future_complete(self, send_future, timeout_sec=10.0)
+        handle = send_future.result()
+        if handle is None or not handle.accepted:
+            print("❌  The dispatcher did not accept the plan.")
+            return
+
+        result_future = handle.get_result_async()
+        while not result_future.done():
             rclpy.spin_once(self, timeout_sec=0.5)
+            if not self._execute_client.server_is_ready():
+                print("❌  Lost the dispatcher while the plan was running.")
+                return
+
+        # Let the last status messages arrive, so they print in order
+        deadline = time.time() + 1.0
+        while not self._done and time.time() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.1)
+        if not self._done:
+            outcome = result_future.result().result
+            if outcome.success:
+                print("\n✅  Execution complete.\n")
+            else:
+                print(f"\n❌  Execution failed: {outcome.message}\n")
 
     def _follow_plan(self, plan_id: str) -> None:
         """Show statuses for plan_id from now on, including any already received."""
@@ -277,6 +331,12 @@ def main() -> None:
         "untagged capabilities are always offered)",
     )
     ground_parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Execute the plan without asking for confirmation",
+    )
+    ground_parser.add_argument(
         "instruction",
         nargs="+",
         help="Natural language instruction to send to the robot",
@@ -315,7 +375,9 @@ def main() -> None:
         return
 
     if args.command != "ground" or not args.instruction:
-        print("Usage: cli ground [--tag TAG] <instruction>  |  cli list-capabilities [--tag TAG]")
+        print(
+            "Usage: cli ground [--tag TAG] [--yes] <instruction>  |  cli list-capabilities [--tag TAG]"
+        )
         rclpy.try_shutdown()  # SIGINT may already have shut the context down
         return
 
@@ -326,6 +388,7 @@ def main() -> None:
         namespace=args.namespace,
         grounding_timeout=args.grounding_timeout,
         tag_filter=args.tag,
+        assume_yes=args.yes,
     )
     try:
         cli.run()

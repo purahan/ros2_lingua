@@ -50,6 +50,7 @@ User: "go pick up the bottle from the table"
 - [Backward Chaining](#backward-chaining)
 - [Integrating With Your Robot - Python](#integrating-with-your-robot---python)
 - [Integrating With Your Robot - C++](#integrating-with-your-robot---c)
+- [Reviewing Plans Before They Run](#reviewing-plans-before-they-run)
 - [Multi-Robot Support](#multi-robot-support)
 - [LLM Backends](#llm-backends)
 - [Recovery When a Step Fails](#recovery-when-a-step-fails)
@@ -205,7 +206,7 @@ ros2 launch ros2_lingua_mock demo.launch.py
 
 **Terminal 3: send a natural language instruction**
 ```bash
-ros2 run ros2_lingua_mock cli "go to the table and pick up the bottle"
+ros2 run ros2_lingua_mock cli ground "go to the table and pick up the bottle"
 ```
 
 Expected output:
@@ -216,24 +217,28 @@ Expected output:
    2.  navigate_to_location   params: {location_name: "table"}
    3.  pick_up_object         params: {object_name: "bottle"}
 
+❓  Execute? [y/N] y
+
 🚀  Dispatching to robot...
 ```
 
+The CLI always shows the plan and asks before the robot moves. Pass `--yes` (or `-y`) to skip the question.
+
 Open **http://localhost:8080** in your browser to see the live mission control dashboard with capability visualization and plan animation.
 
-To use a specific LLM backend with the demo:
+To use a specific LLM backend with the demo, put the API key in the environment (it is never passed as a ROS parameter):
 ```bash
 # OpenAI
+export LINGUA_LLM_API_KEY=sk-...
 ros2 launch ros2_lingua_mock demo.launch.py \
     llm_backend:=openai \
-    llm_model:=gpt-4o \
-    llm_api_key:=sk-...
+    llm_model:=gpt-4o
 
 # Anthropic
+export LINGUA_LLM_API_KEY=sk-ant-...
 ros2 launch ros2_lingua_mock demo.launch.py \
     llm_backend:=anthropic \
-    llm_model:=claude-sonnet-4-20250514 \
-    llm_api_key:=sk-ant-...
+    llm_model:=claude-sonnet-4-20250514
 ```
 
 ### Running only the grounding node (no mock stack)
@@ -245,10 +250,10 @@ ros2 run ros2_lingua grounding_node --ros-args \
     -p llm_model:=llama3.1
 
 # OpenAI
+export LINGUA_LLM_API_KEY=sk-...
 ros2 run ros2_lingua grounding_node --ros-args \
     -p llm_backend:=openai \
-    -p llm_model:=gpt-4o \
-    -p llm_api_key:=sk-...
+    -p llm_model:=gpt-4o
 
 # In a second terminal
 ros2 run ros2_lingua dispatcher_node
@@ -632,6 +637,41 @@ int main(int argc, char ** argv)
 
 ---
 
+## Reviewing Plans Before They Run
+
+By default (`auto_execute:=true`), the grounding node sends every feasible plan to the dispatcher as soon as it is grounded, so the robot moves without anyone reviewing the plan. That keeps the demo and existing setups simple. **On a real robot, consider turning it off**:
+
+```bash
+ros2 launch ros2_lingua lingua.launch.py auto_execute:=false
+```
+
+With `auto_execute:=false`, `/lingua/ground` returns the plan (`dispatched: false`) and nothing runs until someone sends that `plan_json` to the `/lingua/execute` action. The grounding node logs which mode it is in at startup.
+
+You can also choose per request, whatever the node's setting: `plan_only: true` on a `GroundInstruction` request returns the plan without running it. The CLI always does this, then asks `Execute? [y/N]`. A request can opt out of execution but never force it, so `auto_execute:=false` can't be bypassed through `/lingua/ground`.
+
+A plan that isn't run straight away carries no `state` snapshot, because it could be out of date by the time the plan is approved. The dispatcher then tracks only the changes the plan itself makes.
+
+The web dashboard has no approve button yet: with `auto_execute:=false`, instructions sent from it are planned but not run.
+
+### Trust model
+
+ros2_lingua trusts every process on its ROS 2 graph. Anything that can reach the graph can:
+
+- register capabilities, or replace existing ones (`/lingua/register_capability`), and change the symbolic state (`/lingua/update_state`);
+- run plans, by publishing to `/lingua/current_plan` or sending `/lingua/execute` goals, and cancel them (`/lingua/cancel`). A plan names the action or service each step goes to, so a hand-written plan can direct the dispatcher at any `LinguaAction` or `LinguaService` server.
+
+`auto_execute:=false` puts a person between the language model and the robot. It is **not** access control: it does nothing about other processes publishing plans directly. Parameter types and limits, preconditions and unknown capabilities are checked when a plan is grounded. The dispatcher does not re-check plans it receives from elsewhere.
+
+To limit who can reach the graph:
+
+- give each robot its own `ROS_DOMAIN_ID`;
+- keep discovery on the machine when nothing else needs it: `ROS_LOCALHOST_ONLY=1` (Humble) or `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` (Jazzy);
+- use [SROS2](https://docs.ros.org/en/humble/Tutorials/Advanced/Security/Introducing-ros2-security.html) to say which nodes may use the `/lingua/*` topics, services and actions.
+
+The LLM API key is read from `LINGUA_LLM_API_KEY` in the grounding node's environment and is never exposed as a ROS parameter.
+
+---
+
 ## Multi-Robot Support
 
 Multiple robots can share a single ROS 2 graph. Each robot runs its own grounding + dispatcher stack under a unique namespace:
@@ -789,7 +829,7 @@ def make_recovery_planner(node, grounding):
 
 | Service | Type | Description |
 |---|---|---|
-| `/lingua/ground` | `GroundInstruction` | Ground a natural language instruction; returns the plan and its `plan_id` |
+| `/lingua/ground` | `GroundInstruction` | Ground a natural language instruction; returns the plan and its `plan_id`, and runs it unless `plan_only` is set or `auto_execute` is off |
 | `/lingua/register_capability` | `RegisterCapability` | Register a capability from any node |
 | `/lingua/update_state` | `UpdateState` | Set or clear state tokens |
 | `/lingua/cancel` | `std_srvs/Empty` | Cancel the running plan and any queued one |
@@ -809,7 +849,7 @@ def make_recovery_planner(node, grounding):
 | `/lingua/capabilities` | `std_msgs/String` | reliable, transient-local | All registered capabilities as JSON, on every registration and every 5 s |
 | `/lingua/execution_status` | `ExecutionStatus` | reliable, volatile | Progress of each plan: `plan_id`, `status`, `current_step`, `step_index` (-1 for plan-level events) and `message` |
 
-**Following a plan.** `/lingua/ground` publishes the plan and returns at once, before anything has run. To follow it, match `ExecutionStatus.plan_id` to the response's `plan_id`, or run the plan through `/lingua/execute` and wait for the result. Either way, a newer plan preempts the running one.
+**Following a plan.** `/lingua/ground` publishes the plan (unless it is plan-only, see [Reviewing Plans Before They Run](#reviewing-plans-before-they-run)) and returns at once, before anything has run. To follow it, match `ExecutionStatus.plan_id` to the response's `plan_id`, or run the plan through `/lingua/execute` and wait for the result. Either way, a newer plan preempts the running one.
 
 **Delivery.** `success` is `false`, with a message saying so, when a plan is feasible but nothing is subscribed to `/lingua/current_plan` to receive it. This check counts any subscriber, so a monitor listening to the topic hides a missing dispatcher. `/lingua/current_plan` is deliberately not transient-local: a dispatcher that starts late must not run an old plan. `/lingua/capabilities` is transient-local so a late subscriber gets the current list. If you publish to it yourself, use a transient-local publisher, or the dispatcher won't match it.
 

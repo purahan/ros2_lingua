@@ -13,6 +13,13 @@ def generate_launch_description():
         description="Namespace to apply to all lingua nodes (e.g. 'robot_1')",
     )
 
+    auto_execute_arg = DeclareLaunchArgument(
+        "auto_execute",
+        default_value="True",
+        description="Run feasible plans as soon as they are grounded. Set False to "
+        "review plans first and run them via lingua/execute (recommended on real robots).",
+    )
+
     llm_backend_arg = DeclareLaunchArgument(
         "llm_backend",
         default_value="openai",
@@ -85,6 +92,7 @@ def generate_launch_description():
                 "ollama_host": LaunchConfiguration("ollama_host"),
                 "auto_chain": LaunchConfiguration("auto_chain"),
                 "cache_ttl_sec": LaunchConfiguration("cache_ttl_sec"),
+                "auto_execute": LaunchConfiguration("auto_execute"),
             }
         ],
     )
@@ -112,6 +120,7 @@ def generate_launch_description():
     return LaunchDescription(
         [
             robot_namespace_arg,
+            auto_execute_arg,
             llm_backend_arg,
             llm_model_arg,
             ollama_host_arg,

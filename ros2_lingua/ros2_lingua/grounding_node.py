@@ -72,6 +72,9 @@ class GroundingNode(Node):
         self.declare_parameter("ollama_host", "http://localhost:11434")
         self.declare_parameter("auto_chain", True)
         self.declare_parameter("cache_ttl_sec", 0.0)
+        # Send feasible plans to the dispatcher straight away. When false, every
+        # lingua/ground request is plan-only: plans run via lingua/execute.
+        self.declare_parameter("auto_execute", True)
         # Fixed JSON reply for the mock backend (tests and demos); empty uses its default reply
         self.declare_parameter("mock_response", "")
 
@@ -120,6 +123,18 @@ class GroundingNode(Node):
         self._reregister_pub = self.create_publisher(Empty, "lingua/request_reregister", 10)
         # Give nodes 2 seconds to initialize their subscribers before requesting
         self._startup_reregister_timer = self.create_timer(2.0, self._trigger_reregistration)
+
+        self._auto_execute = self.get_parameter("auto_execute").value
+        if self._auto_execute:
+            self.get_logger().info(
+                "auto_execute is on: feasible plans run as soon as they are grounded. "
+                "On a real robot, consider auto_execute:=false to review plans first."
+            )
+        else:
+            self.get_logger().info(
+                "auto_execute is off: plans are returned, not run. "
+                "Run one with the lingua/execute action."
+            )
 
         self.get_logger().info("GroundingNode ready.")
 
@@ -204,9 +219,26 @@ class GroundingNode(Node):
                 self.get_logger().warn(f"Instruction not feasible: {plan.reason}")
                 return response
 
-            plan_json = json.dumps(self._executable_plan(plan), indent=2)
-            response.plan_json = plan_json
+            executable = self._executable_plan(plan)
             self.get_logger().info(f"Plan {plan.plan_id} generated: {len(plan.steps)} step(s).")
+
+            if request.plan_only or not self._auto_execute:
+                # It may run much later (after a person approves it), when this
+                # snapshot could be stale. Without one, the dispatcher only
+                # tracks the changes the plan itself makes, which is what
+                # recovery sends to the registry as a diff anyway.
+                del executable["state"]
+                response.plan_json = json.dumps(executable, indent=2)
+                response.success = True
+                response.dispatched = False
+                why = "plan_only was requested" if request.plan_only else "auto_execute is off"
+                response.message = (
+                    f"Plan ready, not executed ({why}). Run it with the lingua/execute action."
+                )
+                return response
+
+            plan_json = json.dumps(executable, indent=2)
+            response.plan_json = plan_json
 
             # Reliable delivery only reaches dispatchers that are already
             # subscribed, so say so instead of reporting a plan nobody runs.
@@ -223,6 +255,7 @@ class GroundingNode(Node):
             msg.data = plan_json
             self._plan_pub.publish(msg)
             response.success = True
+            response.dispatched = True
             response.message = "OK"
 
         except Exception as e:

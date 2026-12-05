@@ -20,6 +20,7 @@ import json
 import threading
 import time
 import unittest
+import uuid
 
 import rclpy
 from action_msgs.msg import GoalStatus
@@ -287,6 +288,55 @@ MOCK_RESPONSE = json.dumps(
 )
 
 
+class _Listener:
+    """Subscribes to a namespace's lingua/current_plan and records what arrives."""
+
+    def __init__(self, grounding_node, namespace):
+        self.node = Node(f"plan_listener_{uuid.uuid4().hex[:8]}", namespace=namespace)
+        self.received = []
+        self.node.create_subscription(
+            String, "lingua/current_plan", lambda m: self.received.append(json.loads(m.data)), 10
+        )
+        deadline = time.monotonic() + 10.0
+        while grounding_node._plan_pub.get_subscription_count() == 0:
+            assert time.monotonic() < deadline, "listener never matched"
+            time.sleep(0.05)
+
+    def spin_for(self, seconds, until=None):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline and not (until and until()):
+            rclpy.spin_once(self.node, timeout_sec=0.1)
+
+    def close(self):
+        self.node.destroy_node()
+
+
+def _grounding_node(namespace, *extra_params):
+    node = GroundingNode(
+        namespace=namespace,
+        parameter_overrides=[
+            Parameter("llm_backend", value="mock"),
+            Parameter("mock_response", value=MOCK_RESPONSE),
+            *extra_params,
+        ],
+    )
+    node._registry.update(
+        Capability(
+            name="ok_step",
+            description="A step that succeeds",
+            ros_action=ROBOT_ACTION,
+            postconditions=["ok_step_done"],
+        )
+    )
+    node._registry.update_state({"battery_ok"})
+    return node
+
+
+def _ground(node, plan_only=False):
+    request = GroundInstruction.Request(instruction="run ok_step", plan_only=plan_only)
+    return node._handle_ground(request, GroundInstruction.Response())
+
+
 class TestGroundResponse(unittest.TestCase):
     """The ground response names the plan, and says when no dispatcher got it."""
 
@@ -294,35 +344,26 @@ class TestGroundResponse(unittest.TestCase):
     def setUpClass(cls):
         if not rclpy.ok():
             rclpy.init()
-        cls.node = GroundingNode(
-            namespace=GROUNDING_NAMESPACE,
-            parameter_overrides=[
-                Parameter("llm_backend", value="mock"),
-                Parameter("mock_response", value=MOCK_RESPONSE),
-            ],
-        )
-        cls.node._registry.update(
-            Capability(
-                name="ok_step",
-                description="A step that succeeds",
-                ros_action=ROBOT_ACTION,
-                postconditions=["ok_step_done"],
-            )
-        )
+        cls.node = _grounding_node(GROUNDING_NAMESPACE)
 
     @classmethod
     def tearDownClass(cls):
         cls.node.destroy_node()
         rclpy.shutdown()
 
-    def _ground(self):
-        request = GroundInstruction.Request(instruction="run ok_step")
-        return self.node._handle_ground(request, GroundInstruction.Response())
+    def _ground(self, plan_only=False):
+        return _ground(self.node, plan_only)
+
+    def _listener(self):
+        listener = _Listener(self.node, GROUNDING_NAMESPACE)
+        self.addCleanup(listener.close)
+        return listener
 
     def test_01_plan_nobody_receives_is_not_a_success(self):
         response = self._ground()
 
         self.assertFalse(response.success)
+        self.assertFalse(response.dispatched)
         self.assertIn("no dispatcher", response.message)
         plan = json.loads(response.plan_json)
         self.assertTrue(plan["feasible"])
@@ -334,32 +375,66 @@ class TestGroundResponse(unittest.TestCase):
         self.assertEqual(step["postconditions"], ["ok_step_done"])
 
     def test_02_published_plan_matches_the_response(self):
-        listener = Node("execute_test_plan_listener", namespace=GROUNDING_NAMESPACE)
-        received = []
-        listener.create_subscription(
-            String, "lingua/current_plan", lambda msg: received.append(json.loads(msg.data)), 10
-        )
-        try:
-            deadline = time.monotonic() + 10.0
-            while self.node._plan_pub.get_subscription_count() == 0:
-                self.assertLess(time.monotonic(), deadline, "listener never matched")
-                time.sleep(0.05)
+        listener = self._listener()
+        response = self._ground()
+        self.assertTrue(response.success, response.message)
+        self.assertTrue(response.dispatched)
 
-            response = self._ground()
-            self.assertTrue(response.success, response.message)
-
-            deadline = time.monotonic() + 10.0
-            while not received:
-                self.assertLess(time.monotonic(), deadline, "plan never arrived")
-                rclpy.spin_once(listener, timeout_sec=0.1)
-        finally:
-            listener.destroy_node()
-
-        self.assertEqual(received[0]["plan_id"], response.plan_id)
-        self.assertEqual(received[0], json.loads(response.plan_json))
+        listener.spin_for(10.0, until=lambda: listener.received)
+        self.assertTrue(listener.received, "plan never arrived")
+        self.assertEqual(listener.received[0]["plan_id"], response.plan_id)
+        self.assertEqual(listener.received[0], json.loads(response.plan_json))
+        self.assertEqual(listener.received[0]["state"], ["battery_ok"])
 
     def test_03_each_call_gets_a_new_plan_id(self):
         self.assertNotEqual(self._ground().plan_id, self._ground().plan_id)
+
+    def test_04_plan_only_is_returned_not_sent(self):
+        """A plan-only request is never sent, even with a dispatcher listening (#38)."""
+        listener = self._listener()
+        response = self._ground(plan_only=True)
+
+        self.assertTrue(response.success, response.message)
+        self.assertFalse(response.dispatched)
+        self.assertIn("plan_only", response.message)
+        plan = json.loads(response.plan_json)
+        self.assertEqual(plan["plan_id"], response.plan_id)
+        self.assertEqual(plan["steps"][0]["ros_action"], ROBOT_ACTION)
+        # No snapshot: it could be stale by the time the plan is approved and run
+        self.assertNotIn("state", plan)
+
+        listener.spin_for(1.0)
+        self.assertEqual(listener.received, [])
+
+
+class TestAutoExecuteOff(unittest.TestCase):
+    """With auto_execute:=false every request is plan-only (#38)."""
+
+    NAMESPACE = "auto_execute_off_test"
+
+    @classmethod
+    def setUpClass(cls):
+        if not rclpy.ok():
+            rclpy.init()
+        cls.node = _grounding_node(cls.NAMESPACE, Parameter("auto_execute", value=False))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.node.destroy_node()
+        rclpy.shutdown()
+
+    def test_plan_is_returned_not_sent(self):
+        listener = _Listener(self.node, self.NAMESPACE)
+        self.addCleanup(listener.close)
+
+        response = _ground(self.node)
+
+        self.assertTrue(response.success, response.message)
+        self.assertFalse(response.dispatched)
+        self.assertIn("auto_execute is off", response.message)
+        self.assertNotIn("state", json.loads(response.plan_json))
+        listener.spin_for(1.0)
+        self.assertEqual(listener.received, [])
 
 
 if __name__ == "__main__":

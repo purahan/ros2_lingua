@@ -45,6 +45,7 @@ Failure handling:
 """
 
 import contextlib
+import importlib
 import json
 import threading
 import time
@@ -63,9 +64,12 @@ from rclpy.task import Future
 from std_msgs.msg import String
 from std_srvs.srv import Empty
 
+from ros2_lingua.dispatch_config import DispatchConfig
+from ros2_lingua.remote_grounding import RemoteGrounding
+from ros2_lingua_core import RecoveryConfig, RecoveryPlanner
 from ros2_lingua_interfaces.action import ExecutePlan, LinguaAction
 from ros2_lingua_interfaces.msg import ExecutionStatus
-from ros2_lingua_interfaces.srv import LinguaService, UpdateState
+from ros2_lingua_interfaces.srv import LinguaService, Replan, UpdateState
 
 # How long to wait for a cancel request to be acknowledged by an action server
 CANCEL_TIMEOUT_SEC = 5.0
@@ -122,16 +126,47 @@ class DispatcherNode(Node):
         allow_demo_mode (bool):   Simulate steps whose server is unavailable
                                   and report them as successful. Default: False.
                                   Never enable this on a real robot.
+        dispatch_config_module (str): Python module to load a DispatchConfig
+                                  and/or RecoveryPlanner from, e.g.
+                                  "my_robot.lingua_config". It may define
+                                  make_dispatch_config(node) -> DispatchConfig and
+                                  make_recovery_planner(node, grounding) -> RecoveryPlanner.
+                                  Default: "" (none).
+        recovery.enabled (bool):  Build a RecoveryPlanner from the recovery.*
+                                  parameters below. Default: False (a failed
+                                  step aborts the plan).
+        recovery.max_retries (int):        Retries per step. Default: 2.
+        recovery.enable_replan (bool):     Replan via lingua/replan. Default: True.
+        recovery.max_replans (int):        Replans per plan. Default: 1.
+        recovery.safe_fallback (str):      Capability to run before giving up,
+                                           e.g. "return_to_home". Default: "" (none).
+        recovery.safe_fallback_params (str): Its parameters as a JSON object. Default: "{}".
+        recovery.replan_timeout_sec (float): How long to wait for lingua/replan. Default: 30.0.
+
+    Constructor arguments (for a custom entry point) take precedence over
+    dispatch_config_module, which takes precedence over the parameters:
         dispatch_config:          Optional DispatchConfig instance (Level 2).
         recovery_planner:         Optional RecoveryPlanner for step failure handling.
-                                  If not provided, steps that fail abort the plan.
+                                  To let it replan, build it after the node with
+                                  node.remote_grounding as its grounding_engine and
+                                  registry, and pass it to set_recovery_planner().
+        **kwargs:                 Passed to rclpy.node.Node (e.g. namespace,
+                                  parameter_overrides).
     """
 
-    def __init__(self, dispatch_config=None, recovery_planner=None):
-        super().__init__("lingua_dispatcher_node")
+    def __init__(self, dispatch_config=None, recovery_planner=None, **kwargs):
+        super().__init__("lingua_dispatcher_node", **kwargs)
 
         self.declare_parameter("step_timeout_sec", 60.0)
         self.declare_parameter("allow_demo_mode", False)
+        self.declare_parameter("dispatch_config_module", "")
+        self.declare_parameter("recovery.enabled", False)
+        self.declare_parameter("recovery.max_retries", 2)
+        self.declare_parameter("recovery.enable_replan", True)
+        self.declare_parameter("recovery.max_replans", 1)
+        self.declare_parameter("recovery.safe_fallback", "")
+        self.declare_parameter("recovery.safe_fallback_params", "{}")
+        self.declare_parameter("recovery.replan_timeout_sec", 30.0)
         self._step_timeout = self.get_parameter("step_timeout_sec").value
         self._allow_demo_mode = self.get_parameter("allow_demo_mode").value
         self._dispatch_config = dispatch_config
@@ -222,6 +257,25 @@ class DispatcherNode(Node):
         )
         self._worker.start()
 
+        # Replanning through the grounding node, for recovery planners in this process
+        self._replan_client = self.create_client(
+            Replan, "lingua/replan", callback_group=self._callback_group
+        )
+
+        try:
+            replan_timeout = self.get_parameter("recovery.replan_timeout_sec").value
+            if not replan_timeout > 0:
+                raise ValueError("recovery.replan_timeout_sec must be positive")
+            self.remote_grounding = RemoteGrounding(self, self._replan_client, replan_timeout)
+            self._configure(
+                explicit_config=dispatch_config is not None,
+                explicit_planner=recovery_planner is not None,
+            )
+        except Exception:
+            # Don't leave the worker thread and servers running
+            self.destroy_node()
+            raise
+
         recovery_status = (
             f"recovery={self._recovery_planner.config.max_retries} retries"
             if self._recovery_planner
@@ -233,6 +287,82 @@ class DispatcherNode(Node):
                 "allow_demo_mode is ON: steps whose server is unavailable are "
                 "SIMULATED and reported as successful. Never use this on a real robot."
             )
+
+    def _configure(self, explicit_config: bool, explicit_planner: bool) -> None:
+        """
+        Fill in what the constructor was not given: first from
+        dispatch_config_module, then the recovery planner from parameters.
+        Raises if the module or a parameter is invalid, so the node does not
+        start with half its configuration.
+        """
+        module_path = self.get_parameter("dispatch_config_module").value.strip()
+        if module_path:
+            self._load_config_module(module_path, explicit_config, explicit_planner)
+
+        if self._recovery_planner is None and self.get_parameter("recovery.enabled").value:
+            self._recovery_planner = self._planner_from_parameters()
+
+    def _load_config_module(
+        self, module_path: str, explicit_config: bool, explicit_planner: bool
+    ) -> None:
+        try:
+            module = importlib.import_module(module_path)
+        except Exception as e:
+            raise RuntimeError(f"dispatch_config_module: cannot import '{module_path}': {e}") from e
+
+        make_config = getattr(module, "make_dispatch_config", None)
+        make_planner = getattr(module, "make_recovery_planner", None)
+        if not callable(make_config) and not callable(make_planner):
+            raise RuntimeError(
+                f"dispatch_config_module '{module_path}' defines neither "
+                "make_dispatch_config(node) nor make_recovery_planner(node, grounding)."
+            )
+
+        if callable(make_config) and not explicit_config:
+            config = make_config(self)
+            if not isinstance(config, DispatchConfig):
+                raise RuntimeError(
+                    f"{module_path}.make_dispatch_config() returned "
+                    f"{type(config).__name__}, not a DispatchConfig."
+                )
+            self.set_dispatch_config(config)
+
+        if callable(make_planner) and not explicit_planner:
+            planner = make_planner(self, self.remote_grounding)
+            if not isinstance(planner, RecoveryPlanner):
+                raise RuntimeError(
+                    f"{module_path}.make_recovery_planner() returned "
+                    f"{type(planner).__name__}, not a RecoveryPlanner."
+                )
+            self.set_recovery_planner(planner)
+
+    def _planner_from_parameters(self) -> RecoveryPlanner:
+        def param(name):
+            return self.get_parameter(f"recovery.{name}").value
+
+        max_retries = param("max_retries")
+        max_replans = param("max_replans")
+        if max_retries < 0 or max_replans < 0:
+            raise ValueError("recovery.max_retries and recovery.max_replans must be >= 0")
+        try:
+            fallback_params = json.loads(param("safe_fallback_params"))
+        except json.JSONDecodeError as e:
+            raise ValueError(f"recovery.safe_fallback_params is not valid JSON: {e}") from e
+        if not isinstance(fallback_params, dict):
+            raise ValueError("recovery.safe_fallback_params must be a JSON object")
+
+        config = RecoveryConfig(
+            max_retries=max_retries,
+            enable_replan=param("enable_replan"),
+            safe_fallback=param("safe_fallback").strip() or None,
+            safe_fallback_params=fallback_params,
+            max_replans=max_replans,
+        )
+        return RecoveryPlanner(
+            config,
+            grounding_engine=self.remote_grounding,
+            registry=self.remote_grounding,
+        )
 
     def set_dispatch_config(self, dispatch_config) -> None:
         """Set or replace the DispatchConfig after construction."""
@@ -531,6 +661,7 @@ class DispatcherNode(Node):
                 )
                 return False, message, i
 
+            self.remote_grounding.failed_step = cap_name
             decision = self._recovery_planner.on_step_failed(
                 failed_step=step,
                 step_index=i,
@@ -540,6 +671,10 @@ class DispatcherNode(Node):
                 tag_filter=tag_filter,
                 state_clear=set(self._plan_cleared),
             )
+
+            # Replanning can take a while; a plan cancelled meanwhile stops here
+            if self._cancel_event.is_set():
+                return self._cancelled(i, len(steps), cap_name, instruction, during=True)
 
             if decision.strategy == "retry":
                 self.get_logger().info(f"Recovery: retrying '{cap_name}'")

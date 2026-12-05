@@ -8,6 +8,8 @@ Starts the complete ros2_lingua demo system with one command:
 Optional arguments:
     llm_backend  : openai | anthropic | ollama (default: ollama)
     llm_model    : model name (default: llama3.1)
+    recovery     : retry/replan/fall back when a step fails (default: False)
+    safe_fallback: capability to run before giving up, e.g. return_to_home
 
 For OpenAI or Anthropic backends, export your API key first:
     export LINGUA_LLM_API_KEY=sk-...
@@ -28,6 +30,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo, TimerAction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -60,6 +63,27 @@ def generate_launch_description():
         description="Simulate steps whose server is unavailable instead of failing them",
     )
 
+    recovery_arg = DeclareLaunchArgument(
+        "recovery",
+        default_value="False",
+        description="Retry, replan and fall back when a step fails (tune with recovery.* "
+        "parameters on the dispatcher)",
+    )
+
+    safe_fallback_arg = DeclareLaunchArgument(
+        "safe_fallback",
+        default_value="",
+        description="Capability to run before giving up on a failed plan, e.g. "
+        "'return_to_home'. Used when recovery is on.",
+    )
+
+    dispatch_config_module_arg = DeclareLaunchArgument(
+        "dispatch_config_module",
+        default_value="",
+        description="Python module with make_dispatch_config(node) and/or "
+        "make_recovery_planner(node, grounding), e.g. 'my_robot.lingua_config'",
+    )
+
     llm_backend = LaunchConfiguration("llm_backend")
     llm_model = LaunchConfiguration("llm_model")
     robot_namespace = LaunchConfiguration("robot_namespace")
@@ -87,7 +111,18 @@ def generate_launch_description():
         executable="dispatcher_node",
         name="lingua_dispatcher_node",
         namespace=robot_namespace,
-        parameters=[{"allow_demo_mode": LaunchConfiguration("allow_demo_mode")}],
+        parameters=[
+            {
+                "allow_demo_mode": LaunchConfiguration("allow_demo_mode"),
+                "recovery.enabled": LaunchConfiguration("recovery"),
+                "recovery.safe_fallback": ParameterValue(
+                    LaunchConfiguration("safe_fallback"), value_type=str
+                ),
+                "dispatch_config_module": ParameterValue(
+                    LaunchConfiguration("dispatch_config_module"), value_type=str
+                ),
+            }
+        ],
         output="screen",
     )
 
@@ -182,6 +217,9 @@ def generate_launch_description():
             llm_model_arg,
             dashboard_port_arg,
             allow_demo_mode_arg,
+            recovery_arg,
+            safe_fallback_arg,
+            dispatch_config_module_arg,
             LogInfo(msg="NOTE: For OpenAI/Anthropic, export LINGUA_LLM_API_KEY before launching."),
             LogInfo(msg="Starting ros2_lingua demo system..."),
             grounding_node,

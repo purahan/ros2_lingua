@@ -1,0 +1,24 @@
+# Replan.srv
+# Ground an instruction again from the robot's current state, for recovery
+# after a step fails (served by the grounding node at lingua/replan).
+#
+# Unlike lingua/ground, the plan is returned but never published: the
+# dispatcher calling this is already running the plan being replaced.
+
+string instruction
+# Same meaning as GroundInstruction.tag_filter: empty means no filter
+string[] tag_filter
+# Applied to the registry's state before grounding, as a diff:
+# tokens known true now, and tokens made false since the plan started.
+# Clear wins when a token is in both. Other tokens are kept.
+string[] state_set
+string[] state_clear
+# The capability that failed (for logging)
+string failed_step
+---
+# False if the new plan is infeasible or grounding failed
+bool success
+# The plan as published on lingua/current_plan: plan_id, state and routing
+string plan_json
+string message
+string plan_id

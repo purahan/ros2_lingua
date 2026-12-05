@@ -9,6 +9,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/GroundInstruction.srv"
   "srv/UpdateState.srv"
   "srv/LinguaService.srv"
+  "srv/Replan.srv"
   "msg/ExecutionStatus.msg"
   "action/LinguaAction.action"
   "action/ExecutePlan.action"

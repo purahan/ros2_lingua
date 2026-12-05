@@ -36,7 +36,12 @@ from ros2_lingua_core import (
     GroundingEngine,
 )
 from ros2_lingua_core.backends import AnthropicBackend, OllamaBackend, OpenAIBackend
-from ros2_lingua_interfaces.srv import GroundInstruction, RegisterCapability, UpdateState
+from ros2_lingua_interfaces.srv import (
+    GroundInstruction,
+    RegisterCapability,
+    Replan,
+    UpdateState,
+)
 
 # Latest capability list, kept for subscribers that start later
 CAPABILITIES_QOS = QoSProfile(
@@ -87,6 +92,14 @@ class GroundingNode(Node):
             GroundInstruction,
             "lingua/ground",
             self._handle_ground,
+            callback_group=self._ground_callback_group,
+        )
+        # Recovery replanning for the dispatcher; shares the ground group so
+        # grounding calls run one at a time
+        self._replan_srv = self.create_service(
+            Replan,
+            "lingua/replan",
+            self._handle_replan,
             callback_group=self._ground_callback_group,
         )
         self._state_srv = self.create_service(
@@ -218,6 +231,39 @@ class GroundingNode(Node):
             response.plan_json = "{}"
             response.message = str(e)
 
+        return response
+
+    def _handle_replan(self, request, response):
+        """
+        Ground an instruction again from the dispatcher's view of the state.
+
+        The state diff is applied to the registry first, so the backward
+        chainer skips work that is already done. The plan is returned, never
+        published: the caller is running the plan it replaces.
+        """
+        tag_filter = list(request.tag_filter) or None
+        self.get_logger().info(
+            f"Replanning '{request.instruction}' after '{request.failed_step}' failed"
+        )
+        try:
+            self._registry.apply_state_changes(request.state_set, request.state_clear)
+            plan = self._engine.ground(request.instruction, tag_filter=tag_filter)
+            response.plan_id = plan.plan_id
+            if plan.feasible:
+                response.success = True
+                response.plan_json = json.dumps(self._executable_plan(plan), indent=2)
+                response.message = "OK"
+                self.get_logger().info(f"Replan {plan.plan_id}: {len(plan.steps)} step(s).")
+            else:
+                response.success = False
+                response.plan_json = plan.to_json()
+                response.message = plan.reason
+                self.get_logger().warn(f"Replan not feasible: {plan.reason}")
+        except Exception as e:
+            self.get_logger().error(f"Replanning error: {e}")
+            response.success = False
+            response.plan_json = "{}"
+            response.message = str(e)
         return response
 
     def _executable_plan(self, plan) -> dict:

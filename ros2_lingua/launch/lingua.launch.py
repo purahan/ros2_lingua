@@ -50,6 +50,27 @@ def generate_launch_description():
         "Never enable on a real robot.",
     )
 
+    recovery_arg = DeclareLaunchArgument(
+        "recovery",
+        default_value="False",
+        description="Retry, replan and fall back when a step fails (tune with recovery.* "
+        "parameters on the dispatcher)",
+    )
+
+    safe_fallback_arg = DeclareLaunchArgument(
+        "safe_fallback",
+        default_value="",
+        description="Capability to run before giving up on a failed plan, e.g. "
+        "'return_to_home'. Used when recovery is on.",
+    )
+
+    dispatch_config_module_arg = DeclareLaunchArgument(
+        "dispatch_config_module",
+        default_value="",
+        description="Python module with make_dispatch_config(node) and/or "
+        "make_recovery_planner(node, grounding), e.g. 'my_robot.lingua_config'",
+    )
+
     # Nodes
     grounding_node = Node(
         package="ros2_lingua",
@@ -74,7 +95,18 @@ def generate_launch_description():
         name="lingua_dispatcher_node",
         namespace=LaunchConfiguration("robot_namespace"),
         output="screen",
-        parameters=[{"allow_demo_mode": LaunchConfiguration("allow_demo_mode")}],
+        parameters=[
+            {
+                "allow_demo_mode": LaunchConfiguration("allow_demo_mode"),
+                "recovery.enabled": LaunchConfiguration("recovery"),
+                "recovery.safe_fallback": ParameterValue(
+                    LaunchConfiguration("safe_fallback"), value_type=str
+                ),
+                "dispatch_config_module": ParameterValue(
+                    LaunchConfiguration("dispatch_config_module"), value_type=str
+                ),
+            }
+        ],
     )
 
     return LaunchDescription(
@@ -86,6 +118,9 @@ def generate_launch_description():
             auto_chain_arg,
             cache_ttl_sec_arg,
             allow_demo_mode_arg,
+            recovery_arg,
+            safe_fallback_arg,
+            dispatch_config_module_arg,
             grounding_node,
             dispatcher_node,
         ]

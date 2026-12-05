@@ -159,8 +159,8 @@ class TestMockNodes(unittest.TestCase):
         if not rclpy.ok():
             rclpy.init()
         cls.node = CapabilitySubscriberNode()
-        # Wait for all mock nodes to register (7 capabilities total)
-        assert cls.node.wait_for_capabilities(min_count=7, timeout=25.0), (
+        # Wait for all mock nodes to register (8 capabilities total)
+        assert cls.node.wait_for_capabilities(min_count=8, timeout=25.0), (
             "Mock nodes did not register all capabilities within timeout"
         )
 
@@ -170,7 +170,7 @@ class TestMockNodes(unittest.TestCase):
         rclpy.shutdown()
 
     def test_01_all_capabilities_registered(self):
-        """All 7 expected capabilities should be registered."""
+        """All 8 expected capabilities should be registered."""
         caps = self.node.get_capabilities()
         expected = {
             "stabilize_robot",

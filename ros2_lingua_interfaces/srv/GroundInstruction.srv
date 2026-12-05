@@ -3,6 +3,11 @@ string instruction
 # capabilities are always offered). An empty list means no filter.
 string[] tag_filter
 ---
+# False if the plan is infeasible, or if it is feasible but no dispatcher was
+# listening to receive it (message says which; plan_json is set either way).
 bool success
 string plan_json
 string message
+# ID of the generated plan; it also appears in plan_json and in every
+# ExecutionStatus for this plan. Empty when grounding raised an error.
+string plan_id

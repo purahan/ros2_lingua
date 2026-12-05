@@ -27,7 +27,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from ros2_lingua.dispatcher_node import DispatcherNode
+from ros2_lingua.dispatcher_node import CAPABILITIES_QOS, DispatcherNode
 from ros2_lingua.lingua_action_server import LinguaActionServer
 from ros2_lingua_core import RecoveryConfig, RecoveryPlanner
 from ros2_lingua_interfaces.msg import ExecutionStatus
@@ -97,7 +97,7 @@ class Harness(Node):
         self._lock = threading.Lock()
         self.statuses = []
         self.state_updates = []
-        self.caps_pub = self.create_publisher(String, "lingua/capabilities", 10)
+        self.caps_pub = self.create_publisher(String, "lingua/capabilities", CAPABILITIES_QOS)
         self.plan_pub = self.create_publisher(String, "lingua/current_plan", 10)
         self.create_subscription(ExecutionStatus, "lingua/execution_status", self._on_status, 10)
         self.create_service(UpdateState, "lingua/update_state", self._on_update_state)

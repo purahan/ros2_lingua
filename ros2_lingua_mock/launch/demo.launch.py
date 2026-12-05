@@ -6,6 +6,7 @@ Starts the complete ros2_lingua demo system with one command:
     ros2 launch ros2_lingua_mock demo.launch.py
 
 Optional arguments:
+    auto_execute : run plans as soon as they are grounded (default: True)
     llm_backend  : openai | anthropic | ollama (default: ollama)
     llm_model    : model name (default: llama3.1)
     recovery     : retry/replan/fall back when a step fails (default: False)
@@ -40,6 +41,13 @@ def generate_launch_description():
         "robot_namespace",
         default_value="",
         description="Namespace to apply to all nodes",
+    )
+
+    auto_execute_arg = DeclareLaunchArgument(
+        "auto_execute",
+        default_value="True",
+        description="Run feasible plans as soon as they are grounded. Set False to "
+        "review plans first and run them via lingua/execute (recommended on real robots).",
     )
     llm_backend_arg = DeclareLaunchArgument(
         "llm_backend",
@@ -101,6 +109,7 @@ def generate_launch_description():
                 "llm_backend": llm_backend,
                 "llm_model": llm_model,
                 "auto_chain": True,
+                "auto_execute": LaunchConfiguration("auto_execute"),
             }
         ],
         output="screen",
@@ -213,6 +222,7 @@ def generate_launch_description():
     return LaunchDescription(
         [
             robot_namespace_arg,
+            auto_execute_arg,
             llm_backend_arg,
             llm_model_arg,
             dashboard_port_arg,

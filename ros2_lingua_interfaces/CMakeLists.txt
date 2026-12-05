@@ -11,6 +11,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/LinguaService.srv"
   "msg/ExecutionStatus.msg"
   "action/LinguaAction.action"
+  "action/ExecutePlan.action"
 )
 
 ament_package()

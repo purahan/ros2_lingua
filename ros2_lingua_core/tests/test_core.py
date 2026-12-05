@@ -19,6 +19,7 @@ from unittest.mock import Mock
 import pytest
 
 from ros2_lingua_core import (
+    ActionPlan,
     Capability,
     CapabilityParameter,
     CapabilityRegistry,
@@ -387,6 +388,39 @@ class TestCapabilityTagging:
         assert first.tag_filter == ["locomotion"]
         assert second.tag_filter == ["locomotion"]
         assert engine.ground("wait").tag_filter is None
+
+
+class TestPlanId:
+    """Every grounding call gets its own plan_id (issue #37)."""
+
+    def test_plan_has_an_id_in_its_dict(self, registry):
+        engine = GroundingEngine(registry, MockBackend('{"feasible": true, "steps": []}'))
+        plan = engine.ground("do nothing")
+        assert isinstance(plan.plan_id, str) and plan.plan_id
+        assert plan.to_dict()["plan_id"] == plan.plan_id
+
+    def test_each_call_gets_a_new_id(self, registry):
+        engine = GroundingEngine(registry, MockBackend('{"feasible": true, "steps": []}'))
+        assert engine.ground("wait").plan_id != engine.ground("wait").plan_id
+
+    def test_cache_hits_get_a_new_id(self, registry):
+        backend = MockBackend('{"feasible": true, "steps": []}')
+        engine = GroundingEngine(registry, backend, cache_ttl_sec=60.0)
+        first = engine.ground("wait")
+        second = engine.ground("wait")
+        assert second == first  # served from the cache: same content
+        assert second.plan_id != first.plan_id
+
+    def test_infeasible_plans_have_an_id(self):
+        plan = GroundingEngine(CapabilityRegistry(), MockBackend("{}")).ground("go")
+        assert plan.feasible is False
+        assert plan.plan_id
+
+    def test_directly_built_plans_have_distinct_ids(self):
+        first = ActionPlan(steps=[], original_instruction="x")
+        second = ActionPlan(steps=[], original_instruction="x")
+        assert first.plan_id != second.plan_id
+        assert first == second  # the ID is not part of the plan's content
 
 
 class TestBackwardChaining:

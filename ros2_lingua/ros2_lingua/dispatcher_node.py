@@ -1,8 +1,18 @@
 """
 ros2_lingua.dispatcher_node
 ----------------------------
-Subscribes to /lingua/current_plan and executes each step by routing
-to the appropriate dispatch protocol.
+Executes plans and routes each step to the appropriate dispatch protocol.
+
+Plans arrive two ways:
+  - The lingua/current_plan topic, published by the GroundingNode.
+  - The lingua/execute action (ExecutePlan), for callers that want the
+    outcome, per-step feedback and cancellation of their own plan.
+Either way the newest plan wins: it preempts the running one.
+
+Every plan has a plan_id (generated here if the plan has none), which is
+in each ExecutionStatus on lingua/execution_status. A step's ros_action,
+ros_service and postconditions come from the plan when it carries them,
+otherwise from the lingua/capabilities broadcast.
 
 Three dispatch levels, checked in order:
 
@@ -38,17 +48,22 @@ import contextlib
 import json
 import threading
 import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
 
 import rclpy
 from action_msgs.msg import GoalStatus
-from rclpy.action import ActionClient
+from rclpy.action import ActionClient, ActionServer, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.task import Future
 from std_msgs.msg import String
 from std_srvs.srv import Empty
 
-from ros2_lingua_interfaces.action import LinguaAction
+from ros2_lingua_interfaces.action import ExecutePlan, LinguaAction
 from ros2_lingua_interfaces.msg import ExecutionStatus
 from ros2_lingua_interfaces.srv import LinguaService, UpdateState
 
@@ -62,6 +77,39 @@ SERVER_WAIT_SEC = 5.0
 DONE = "done"
 TIMED_OUT = "timed_out"
 CANCELLED = "cancelled"
+
+# Matches the GroundingNode's publisher: the latest capability list, kept for
+# subscribers that start later. A publisher must be transient-local to match.
+CAPABILITIES_QOS = QoSProfile(
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+)
+
+
+@dataclass
+class _PlanJob:
+    """A plan waiting for, or in, execution, and its outcome once finished."""
+
+    plan: dict
+    goal_handle: Any = None  # set when the plan came from lingua/execute
+    finished: Future | None = None  # completed by finish(), for lingua/execute to await
+    done: threading.Event = field(default_factory=threading.Event)
+    success: bool = False
+    message: str = ""
+    failed_step_index: int = -1
+
+    @property
+    def plan_id(self) -> str:
+        return self.plan["plan_id"]
+
+    def finish(self, success: bool, message: str, failed_step_index: int = -1) -> None:
+        self.success = success
+        self.message = message
+        self.failed_step_index = failed_step_index
+        self.done.set()
+        if self.finished is not None:
+            self.finished.set_result(True)
 
 
 class DispatcherNode(Node):
@@ -100,12 +148,22 @@ class DispatcherNode(Node):
             callback_group=self._callback_group,
         )
 
-        # Subscribe to capability registry for ros_action/ros_service lookup
+        # Run plans on request, reporting the outcome to the caller
+        self._execute_server = ActionServer(
+            self,
+            ExecutePlan,
+            "lingua/execute",
+            execute_callback=self._handle_execute_goal,
+            cancel_callback=self._handle_execute_cancel,
+            callback_group=self._callback_group,
+        )
+
+        # Capability registry, for steps whose plan does not carry their routing
         self._caps_sub = self.create_subscription(
             String,
             "lingua/capabilities",
             self._handle_capabilities,
-            10,
+            CAPABILITIES_QOS,
         )
 
         # Publish execution status
@@ -139,17 +197,23 @@ class DispatcherNode(Node):
         # Capability cache from registry broadcast
         self._capability_map = {}
 
+        # Routing carried by the running plan's steps, by capability name (worker thread only)
+        self._plan_routes: dict[str, dict] = {}
+
         # Symbolic state as seen by the running plan (worker thread only):
         # tokens known true, and tokens the plan has cleared since it started.
         self._plan_state: set[str] = set()
         self._plan_cleared: set[str] = set()
 
         # --- Plan worker ---
-        # _pending_plan holds the newest plan not yet started (latest wins).
-        # _cancel_event is set to stop the running plan.
+        # _pending_job holds the newest plan not yet started (latest wins).
+        # _active_job is the running one. _cancel_event is set to stop it,
+        # with _cancel_reason saying why.
         self._plan_lock = threading.Lock()
-        self._pending_plan = None
+        self._pending_job: _PlanJob | None = None
+        self._active_job: _PlanJob | None = None
         self._plan_active = False
+        self._cancel_reason = ""
         self._plan_ready = threading.Event()
         self._cancel_event = threading.Event()
         self._shutdown_event = threading.Event()
@@ -189,9 +253,15 @@ class DispatcherNode(Node):
     def destroy_node(self):
         """Stop the plan worker before tearing down the node."""
         self._shutdown_event.set()
+        with self._plan_lock:
+            pending, self._pending_job = self._pending_job, None
+            self._cancel_reason = "Dispatcher shutting down"
+        if pending is not None:
+            pending.finish(False, "Dispatcher shutting down")
         self._cancel_event.set()
         self._plan_ready.set()
         self._worker.join(timeout=CANCEL_TIMEOUT_SEC + 1.0)
+        self._execute_server.destroy()
         super().destroy_node()
 
     # ------------------------------------------------------------------
@@ -209,28 +279,95 @@ class DispatcherNode(Node):
     # Plan intake (ROS callbacks — must never block)
     # ------------------------------------------------------------------
 
-    def _handle_plan(self, msg: String):
+    def _make_job(self, plan_json: str, goal_handle=None) -> tuple:
+        """Parse a plan into a job. Returns (job, None) or (None, error)."""
         try:
-            plan_data = json.loads(msg.data)
+            plan_data = json.loads(plan_json)
         except json.JSONDecodeError as e:
-            self.get_logger().error(f"Invalid plan JSON: {e}")
-            return
+            return None, f"Invalid plan JSON: {e}"
+        if not isinstance(plan_data, dict) or not isinstance(plan_data.get("steps", []), list):
+            return None, "Invalid plan: expected an object with a 'steps' list"
+        plan_id = plan_data.get("plan_id")
+        if not isinstance(plan_id, str) or not plan_id:
+            plan_data["plan_id"] = uuid.uuid4().hex
+        return _PlanJob(plan=plan_data, goal_handle=goal_handle), None
 
+    def _submit(self, job: _PlanJob) -> None:
+        """Queue a plan to run next, preempting the running plan."""
         with self._plan_lock:
+            replaced, self._pending_job = self._pending_job, job
             if self._plan_active:
                 self.get_logger().info("New plan received. Cancelling current running plan...")
+                self._cancel_reason = f"Preempted by plan {job.plan_id}"
                 self._cancel_event.set()
-            self._pending_plan = plan_data
         self._plan_ready.set()
+        if replaced is not None:
+            replaced.finish(False, f"Preempted by plan {job.plan_id} before it started")
+
+    def _handle_plan(self, msg: String):
+        job, error = self._make_job(msg.data)
+        if job is None:
+            self.get_logger().error(error)
+            return
+        self._submit(job)
 
     def _handle_cancel(self, request, response):
         """Service callback to cancel the running plan and any queued plan."""
         self.get_logger().warn("Cancellation requested via lingua/cancel service.")
         with self._plan_lock:
-            self._pending_plan = None
+            pending, self._pending_job = self._pending_job, None
             if self._plan_active:
+                self._cancel_reason = "Cancelled via lingua/cancel"
                 self._cancel_event.set()
+        if pending is not None:
+            pending.finish(False, "Cancelled via lingua/cancel before it started")
         return response
+
+    async def _handle_execute_goal(self, goal_handle):
+        """
+        lingua/execute: run the goal's plan and return its outcome.
+
+        Awaits the plan rather than blocking, so waiting goals never hold the
+        executor threads that step actions and services need.
+        """
+        result = ExecutePlan.Result()
+        result.failed_step_index = -1
+        job, error = self._make_job(goal_handle.request.plan_json, goal_handle)
+        if job is None:
+            self.get_logger().error(f"lingua/execute: {error}")
+            result.success = False
+            result.message = error
+            goal_handle.abort()
+            return result
+
+        result.plan_id = job.plan_id
+        job.finished = Future(executor=self.executor)
+        self._submit(job)
+        await job.finished
+
+        result.success = job.success
+        result.message = job.message
+        result.failed_step_index = job.failed_step_index
+        if job.success:
+            goal_handle.succeed()
+        elif goal_handle.is_cancel_requested:
+            goal_handle.canceled()
+        else:
+            goal_handle.abort()
+        return result
+
+    def _handle_execute_cancel(self, goal_handle):
+        """lingua/execute cancel request: stop that goal's plan, queued or running."""
+        with self._plan_lock:
+            pending = None
+            if self._pending_job is not None and self._pending_job.goal_handle is goal_handle:
+                pending, self._pending_job = self._pending_job, None
+            elif self._active_job is not None and self._active_job.goal_handle is goal_handle:
+                self._cancel_reason = "Goal cancelled"
+                self._cancel_event.set()
+        if pending is not None:
+            pending.finish(False, "Goal cancelled before it started")
+        return CancelResponse.ACCEPT
 
     # ------------------------------------------------------------------
     # Plan execution (worker thread)
@@ -241,27 +378,85 @@ class DispatcherNode(Node):
             if not self._plan_ready.wait(timeout=0.2):
                 continue
             with self._plan_lock:
-                plan_data = self._pending_plan
-                self._pending_plan = None
+                job = self._pending_job
+                self._pending_job = None
                 self._plan_ready.clear()
-                if plan_data is None or self._shutdown_event.is_set():
+                if job is None:
+                    continue
+                if self._shutdown_event.is_set():
+                    job.finish(False, "Dispatcher shutting down")
                     continue
                 self._cancel_event.clear()
+                self._cancel_reason = ""
                 self._plan_active = True
+                self._active_job = job
+            outcome = (False, "Plan execution did not finish", -1)
             try:
-                self._execute_plan(plan_data)
+                outcome = self._execute_plan(job.plan)
             except Exception as e:
                 self.get_logger().error(f"Plan execution crashed: {e}")
+                outcome = (False, f"Plan execution crashed: {e}", -1)
                 self._publish_status(
-                    "FAILED", instruction=plan_data.get("original_instruction", "")
+                    "FAILED",
+                    instruction=str(job.plan.get("original_instruction", "")),
+                    message=outcome[1],
                 )
             finally:
                 with self._plan_lock:
                     self._plan_active = False
+                    self._active_job = None
+                job.finish(*outcome)
 
-    def _execute_plan(self, plan_data: dict):
+    def _cancelled(self, i: int, total: int, cap_name: str, instruction: str, during: bool):
+        """Report a cancelled plan; returns the plan outcome."""
+        with self._plan_lock:
+            reason = self._cancel_reason or "Cancelled"
+        where = "during" if during else "before"
+        self.get_logger().warn(f"Plan cancelled {where} step {i + 1}/{total}: {reason}")
+        self._publish_status(
+            "CANCELLED",
+            step=cap_name if during else "",
+            instruction=instruction,
+            step_index=i if during else -1,
+            message=reason,
+        )
+        return False, reason, -1
+
+    def _load_routes(self, steps: list) -> None:
+        """Remember the routing that plan steps carry (from the GroundingNode)."""
+        for step in steps:
+            if not isinstance(step, dict) or not ("ros_action" in step or "ros_service" in step):
+                continue
+            name = step.get("capability_name")
+            route = {
+                "ros_action": step.get("ros_action"),
+                "ros_service": step.get("ros_service"),
+                "postconditions": step.get("postconditions", []),
+            }
+            valid = (
+                isinstance(name, str)
+                and all(
+                    v is None or isinstance(v, str)
+                    for v in (route["ros_action"], route["ros_service"])
+                )
+                and isinstance(route["postconditions"], list)
+                and all(isinstance(t, str) for t in route["postconditions"])
+            )
+            if not valid:
+                self.get_logger().warn(
+                    f"Ignoring invalid routing in plan step '{name}'; using the capability cache."
+                )
+                continue
+            self._plan_routes[name] = route
+
+    def _lookup_capability(self, capability_name: str) -> dict | None:
+        """The running plan's routing for a capability, else the broadcast registry."""
+        return self._plan_routes.get(capability_name) or self._capability_map.get(capability_name)
+
+    def _execute_plan(self, plan_data: dict) -> tuple:
+        """Run a plan. Returns (success, message, failed_step_index)."""
         steps = plan_data.get("steps", [])
-        instruction = plan_data.get("original_instruction", "")
+        instruction = str(plan_data.get("original_instruction", ""))
         # Replans use the same tag filter as the original grounding call
         tag_filter = plan_data.get("tag_filter")
         if tag_filter is not None and (
@@ -270,8 +465,9 @@ class DispatcherNode(Node):
             self.get_logger().warn("Plan has an invalid 'tag_filter'; replanning without one.")
             tag_filter = None
         total = len(steps)
+        plan_id = plan_data["plan_id"]
 
-        self.get_logger().info(f"Executing plan: '{instruction}' ({total} steps)")
+        self.get_logger().info(f"Executing plan {plan_id}: '{instruction}' ({total} steps)")
         self._publish_status("STARTED", instruction=instruction)
 
         # Reset recovery planner state for this new plan
@@ -286,44 +482,54 @@ class DispatcherNode(Node):
             snapshot = []
         self._plan_state = set(snapshot)
         self._plan_cleared = set()
+        self._plan_routes = {}
+        self._load_routes(steps)
 
         i = 0
         while i < len(steps):
             if self._cancel_event.is_set():
-                self.get_logger().warn(f"Plan cancelled before step {i + 1}/{len(steps)}")
-                self._publish_status("CANCELLED", instruction=instruction)
-                return
+                return self._cancelled(i, len(steps), "", instruction, during=False)
 
             step = steps[i]
+            if not isinstance(step, dict):
+                message = f"Invalid plan: step {i + 1} is not an object"
+                self.get_logger().error(message)
+                self._publish_status(
+                    "FAILED", instruction=instruction, step_index=i, message=message
+                )
+                return False, message, i
             cap_name = step.get("capability_name", "")
             params = step.get("parameters", {})
 
             self.get_logger().info(f"Step {i + 1}/{len(steps)}: {cap_name}")
-            self._publish_status("STEP_STARTED", step=cap_name, instruction=instruction)
+            self._publish_status(
+                "STEP_STARTED", step=cap_name, instruction=instruction, step_index=i
+            )
 
             success, state_set, state_clear = self._execute_step(cap_name, params)
 
             # A cancelled step never counts, whatever it returned
             if self._cancel_event.is_set():
-                self.get_logger().warn(f"Plan cancelled during step {i + 1}/{len(steps)}")
-                self._publish_status("CANCELLED", step=cap_name, instruction=instruction)
-                return
+                return self._cancelled(i, len(steps), cap_name, instruction, during=True)
 
             if state_set or state_clear:
                 self._update_state(state_set, state_clear)
 
             if success:
-                self._publish_status("STEP_COMPLETE", step=cap_name, instruction=instruction)
+                self._publish_status(
+                    "STEP_COMPLETE", step=cap_name, instruction=instruction, step_index=i
+                )
                 i += 1
                 continue
 
             # ── Step failed — attempt recovery if planner available ──
             if self._recovery_planner is None:
-                self.get_logger().error(
-                    f"Step '{cap_name}' failed. Aborting plan (no recovery planner)."
+                message = f"Step '{cap_name}' failed (no recovery planner)."
+                self.get_logger().error(f"{message} Aborting plan.")
+                self._publish_status(
+                    "FAILED", step=cap_name, instruction=instruction, step_index=i, message=message
                 )
-                self._publish_status("FAILED", step=cap_name, instruction=instruction)
-                return
+                return False, message, i
 
             decision = self._recovery_planner.on_step_failed(
                 failed_step=step,
@@ -337,7 +543,9 @@ class DispatcherNode(Node):
 
             if decision.strategy == "retry":
                 self.get_logger().info(f"Recovery: retrying '{cap_name}'")
-                self._publish_status("STEP_RETRY", step=cap_name, instruction=instruction)
+                self._publish_status(
+                    "STEP_RETRY", step=cap_name, instruction=instruction, step_index=i
+                )
                 # Loop will re-execute the same step (i not incremented)
                 continue
 
@@ -345,11 +553,18 @@ class DispatcherNode(Node):
                 self.get_logger().info(
                     f"Recovery: replanned — {len(decision.new_plan.steps)} new step(s)"
                 )
-                self._publish_status("REPLANNING", step=cap_name, instruction=instruction)
+                self._publish_status(
+                    "REPLANNING",
+                    step=cap_name,
+                    instruction=instruction,
+                    step_index=i,
+                    message=f"{len(decision.new_plan.steps)} new step(s)",
+                )
                 # Replace remaining steps with the new plan
                 steps = [
                     s.to_dict() if hasattr(s, "to_dict") else s for s in decision.new_plan.steps
                 ]
+                self._load_routes(steps)
                 i = 0  # restart from the beginning of the new plan
                 continue
 
@@ -357,29 +572,47 @@ class DispatcherNode(Node):
                 fallback_name = self._recovery_planner.config.safe_fallback
                 fallback_params = self._recovery_planner.config.safe_fallback_params
                 self.get_logger().warn(f"Recovery: executing fallback '{fallback_name}'")
-                self._publish_status("FALLBACK", step=fallback_name, instruction=instruction)
+                self._publish_status(
+                    "FALLBACK", step=fallback_name, instruction=instruction, step_index=i
+                )
                 fb_success, fb_set, fb_clear = self._execute_step(fallback_name, fallback_params)
                 if (fb_set or fb_clear) and not self._cancel_event.is_set():
                     self._update_state(fb_set, fb_clear)
+                message = f"Step '{cap_name}' failed; ran fallback '{fallback_name}'"
                 if not fb_success:
                     self.get_logger().error(f"Fallback '{fallback_name}' also failed.")
-                self._publish_status("RECOVERY_FAILED", step=cap_name, instruction=instruction)
-                return
+                    message += ", which also failed"
+                self._publish_status(
+                    "RECOVERY_FAILED",
+                    step=cap_name,
+                    instruction=instruction,
+                    step_index=i,
+                    message=message,
+                )
+                return False, message, i
 
             else:  # abort
+                message = f"Step '{cap_name}' failed; recovery aborted: {decision.reason}"
                 self.get_logger().error(f"Recovery: aborting. Reason: {decision.reason}")
-                self._publish_status("RECOVERY_FAILED", step=cap_name, instruction=instruction)
-                return
+                self._publish_status(
+                    "RECOVERY_FAILED",
+                    step=cap_name,
+                    instruction=instruction,
+                    step_index=i,
+                    message=message,
+                )
+                return False, message, i
 
         self._publish_status("COMPLETED", instruction=instruction)
-        self.get_logger().info("Plan executed successfully.")
+        self.get_logger().info(f"Plan {plan_id} executed successfully.")
+        return True, "Plan completed", -1
 
     def _execute_step(self, capability_name: str, parameters: dict) -> tuple:
         """
         Route a single step to the appropriate dispatch level.
         Returns (success: bool, state_set: list, state_clear: list).
         """
-        cap = self._capability_map.get(capability_name)
+        cap = self._lookup_capability(capability_name)
 
         # ── Level 2: DispatchConfig ──────────────────────────────────
         if self._dispatch_config and self._dispatch_config.has(capability_name):
@@ -388,8 +621,8 @@ class DispatcherNode(Node):
         # ── Level 1 / Level 3: Route via capability interface type ───
         if cap is None:
             self.get_logger().error(
-                f"Capability '{capability_name}' not in cache. "
-                "Is the GroundingNode broadcasting capabilities?"
+                f"Capability '{capability_name}' is neither routed by the plan nor in "
+                "the cache. Is the GroundingNode broadcasting capabilities?"
             )
             return False, [], []
 
@@ -654,7 +887,7 @@ class DispatcherNode(Node):
         else:
             success = response.status == GoalStatus.STATUS_SUCCEEDED
 
-        cap = self._capability_map.get(mapping.capability_name, {})
+        cap = self._lookup_capability(mapping.capability_name) or {}
         postconditions = cap.get("postconditions", []) if success else []
         return success, postconditions, []
 
@@ -687,7 +920,7 @@ class DispatcherNode(Node):
         if mapping.result_checker:
             success = mapping.result_checker(result)
 
-        cap = self._capability_map.get(mapping.capability_name, {})
+        cap = self._lookup_capability(mapping.capability_name) or {}
         postconditions = cap.get("postconditions", []) if success else []
         return success, postconditions, []
 
@@ -767,12 +1000,36 @@ class DispatcherNode(Node):
             self._state_client.remove_pending_request(future)
             self.get_logger().warn("State update timed out.")
 
-    def _publish_status(self, status: str, step: str = "", instruction: str = "") -> None:
+    def _publish_status(
+        self,
+        status: str,
+        step: str = "",
+        instruction: str = "",
+        step_index: int = -1,
+        message: str = "",
+    ) -> None:
+        """Publish status for the running plan, and feedback if it came from lingua/execute."""
+        job = self._active_job
+        plan_id = job.plan_id if job is not None else ""
+
         msg = ExecutionStatus()
         msg.status = status
         msg.current_step = step
         msg.instruction = instruction
+        msg.plan_id = plan_id
+        msg.step_index = step_index
+        msg.message = message
         self._status_pub.publish(msg)
+
+        if job is not None and job.goal_handle is not None:
+            feedback = ExecutePlan.Feedback()
+            feedback.plan_id = plan_id
+            feedback.status = status
+            feedback.step_index = step_index
+            feedback.step = step
+            feedback.message = message
+            with contextlib.suppress(Exception):
+                job.goal_handle.publish_feedback(feedback)
 
 
 def main(args=None):

@@ -43,6 +43,8 @@ EXPECTED_STATUSES = {
 # Long enough for DDS discovery between the publisher and the CLI node.
 DELIVERY_TIMEOUT = 15.0
 
+PLAN_ID = "plan-under-test"
+
 
 @pytest.fixture(scope="module")
 def ros_context():
@@ -58,17 +60,21 @@ def ros_context():
 def cli_node(ros_context):
     """A LinguaCLI instance, torn down after the test."""
     node = cli.LinguaCLI("go to the table")
+    node._follow_plan(PLAN_ID)
     try:
         yield node
     finally:
         node.destroy_node()
 
 
-def _status_message(status: str, step: str = "navigate_to_location") -> ExecutionStatus:
+def _status_message(
+    status: str, step: str = "navigate_to_location", plan_id: str = PLAN_ID
+) -> ExecutionStatus:
     msg = ExecutionStatus()
     msg.status = status
     msg.current_step = step
     msg.instruction = "go to the table"
+    msg.plan_id = plan_id
     return msg
 
 
@@ -106,6 +112,43 @@ def test_cli_prints_the_step_a_status_refers_to(cli_node, capsys) -> None:
     assert "pick_up_object" in printed
 
 
+def test_cli_ignores_other_plans(cli_node, capsys) -> None:
+    """Statuses for another caller's plan are not shown and do not end the wait (#37)."""
+    cli_node._handle_status(_status_message("COMPLETED", plan_id="someone-elses-plan"))
+
+    assert capsys.readouterr().out == ""
+    assert not cli_node._done
+
+
+def test_cli_shows_why_a_plan_failed(cli_node, capsys) -> None:
+    """The dispatcher's message for a failed plan is printed (#37)."""
+    msg = _status_message("FAILED", "pick_up_object")
+    msg.message = "Step 'pick_up_object' failed (no recovery planner)."
+    cli_node._handle_status(msg)
+
+    assert "no recovery planner" in capsys.readouterr().out
+
+
+def test_cli_replays_statuses_that_arrive_before_its_plan_id(ros_context, capsys) -> None:
+    """The dispatcher can finish before the grounding response arrives (#37)."""
+    node = cli.LinguaCLI("go to the table")
+    try:
+        node._handle_status(_status_message("STARTED"))
+        node._handle_status(_status_message("COMPLETED", plan_id="someone-elses-plan"))
+        node._handle_status(_status_message("COMPLETED"))
+        assert capsys.readouterr().out == ""
+        assert not node._done
+
+        node._follow_plan(PLAN_ID)
+        printed = capsys.readouterr().out.lower()
+    finally:
+        node.destroy_node()
+
+    assert "execution started" in printed
+    assert "execution complete" in printed
+    assert node._done
+
+
 def test_cli_receives_execution_status_messages(ros_context, capsys) -> None:
     """A published ExecutionStatus reaches the CLI callback.
 
@@ -115,6 +158,7 @@ def test_cli_receives_execution_status_messages(ros_context, capsys) -> None:
     """
     publisher = Node("lingua_cli_status_test_pub")
     cli_node = cli.LinguaCLI("go to the table")
+    cli_node._follow_plan(PLAN_ID)
     status_pub = publisher.create_publisher(ExecutionStatus, "/lingua/execution_status", 10)
     message = _status_message("COMPLETED", "navigate_to_location")
 

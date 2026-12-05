@@ -1,0 +1,25 @@
+# ExecutePlan.action
+# Run a plan on the dispatcher and wait for its outcome (served at lingua/execute).
+#
+# plan_json is a plan as returned in GroundInstruction.Response.plan_json.
+# A newer plan (from this action or the lingua/current_plan topic) preempts a
+# running one; the preempted goal is aborted with a message saying so.
+# Cancelling the goal cancels the plan, like the lingua/cancel service.
+
+# ── Goal ──────────────────────────────────────────────────────
+string plan_json
+---
+# ── Result ────────────────────────────────────────────────────
+bool success
+string plan_id
+string message
+# Index of the step that failed, in the steps being run when it failed; -1 if none
+int32 failed_step_index
+---
+# ── Feedback ──────────────────────────────────────────────────
+# One message per ExecutionStatus published for this plan
+string plan_id
+string status
+int32 step_index
+string step
+string message

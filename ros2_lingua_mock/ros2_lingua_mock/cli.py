@@ -14,6 +14,7 @@ live execution status as the dispatcher works through the steps.
 """
 
 import argparse
+import contextlib
 import json
 import math
 import sys
@@ -22,10 +23,18 @@ import time
 import rclpy
 import rclpy.utilities
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import String
 
 from ros2_lingua_interfaces.msg import ExecutionStatus
 from ros2_lingua_interfaces.srv import GroundInstruction
+
+# Matches the grounding node's publisher, so the latest list arrives at once
+CAPABILITIES_QOS = QoSProfile(
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+)
 
 BANNER = """
 ╔══════════════════════════════════════════╗
@@ -61,6 +70,10 @@ class LinguaCLI(Node):
         self._tag_filter = list(tag_filter or [])
         self._grounding_timeout = grounding_timeout
         self._done = False
+        # Only statuses for this plan are shown. The dispatcher can report
+        # before the grounding response arrives, so earlier ones are held.
+        self._plan_id = ""
+        self._early_statuses: list[ExecutionStatus] = []
 
         namespace = namespace.strip("/")
         prefix = f"/{namespace}" if namespace else ""
@@ -100,7 +113,13 @@ class LinguaCLI(Node):
         result = future.result()
 
         if not result.success:
-            print(f"\n❌  Not feasible: {result.message}\n")
+            feasible = False
+            with contextlib.suppress(json.JSONDecodeError, AttributeError):
+                feasible = json.loads(result.plan_json).get("feasible", False) is True
+            if feasible:
+                print(f"\n❌  {result.message}\n")
+            else:
+                print(f"\n❌  Not feasible: {result.message}\n")
             return
 
         try:
@@ -123,15 +142,30 @@ class LinguaCLI(Node):
                 print(f"       reason: {step['rationale']}")
 
         print("\n🚀  Dispatching to robot...\n")
+        self._follow_plan(result.plan_id)
 
         timeout = time.time() + 60.0
         while time.time() < timeout and not self._done:
             rclpy.spin_once(self, timeout_sec=0.5)
 
+    def _follow_plan(self, plan_id: str) -> None:
+        """Show statuses for plan_id from now on, including any already received."""
+        self._plan_id = plan_id
+        early, self._early_statuses = self._early_statuses, []
+        for msg in early:
+            self._handle_status(msg)
+
     def _handle_status(self, msg: ExecutionStatus):
+        if not self._plan_id:
+            self._early_statuses.append(msg)
+            return
+        if msg.plan_id != self._plan_id:
+            return  # another caller's plan
         status = msg.status
         step = msg.current_step
         step_info = f" (step {step})" if step else ""
+        if msg.message and status in ("FAILED", "RECOVERY_FAILED", "CANCELLED"):
+            step_info += f": {msg.message}"
         if status == "COMPLETED":
             print(f"\n✅  Execution complete{step_info}.\n")
             self._done = True
@@ -169,7 +203,7 @@ class CapabilitiesListener(Node):
         prefix = f"/{namespace}" if namespace else ""
         self._capabilities = None
         self._sub = self.create_subscription(
-            String, f"{prefix}/lingua/capabilities", self._handle, 10
+            String, f"{prefix}/lingua/capabilities", self._handle, CAPABILITIES_QOS
         )
 
     def _handle(self, msg: String):

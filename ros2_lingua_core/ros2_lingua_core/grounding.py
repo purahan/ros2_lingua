@@ -19,9 +19,10 @@ import hashlib
 import json
 import logging
 import time
+import uuid
 from collections import OrderedDict
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from .errors import (
@@ -97,6 +98,9 @@ class ActionPlan:
     reason: If not feasible, explains why
     tag_filter: The tag filter the instruction was grounded with (None for no
                 filter), so a replan can use the same one
+    plan_id: Unique ID for this plan, used to match execution status to it.
+             GroundingEngine.ground() gives every call a new one, cache hits included.
+             It names one grounding call, so it is ignored when comparing plans.
     """
 
     steps: list[ActionStep]
@@ -104,9 +108,11 @@ class ActionPlan:
     feasible: bool = True
     reason: str = ""
     tag_filter: list[str] | None = None
+    plan_id: str = field(default_factory=lambda: uuid.uuid4().hex, compare=False)
 
     def to_dict(self) -> dict:
         return {
+            "plan_id": self.plan_id,
             "original_instruction": self.original_instruction,
             "feasible": self.feasible,
             "reason": self.reason,
@@ -227,10 +233,12 @@ class GroundingEngine:
         Returns:
             ActionPlan with ordered steps ready for dispatch. Backend failures
             and exhausted malformed-JSON retries return an infeasible plan.
-            The plan's tag_filter records the filter it was grounded with.
+            The plan's tag_filter records the filter it was grounded with, and
+            its plan_id is new for every call (a cached plan gets a fresh one).
         """
         plan = self._ground(instruction, tag_filter)
         plan.tag_filter = list(tag_filter) if tag_filter is not None else None
+        plan.plan_id = uuid.uuid4().hex
         return plan
 
     def _ground(self, instruction: str, tag_filter: list[str] | None) -> ActionPlan:

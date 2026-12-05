@@ -410,6 +410,8 @@ else:
 | `feasible` | `bool` | `False` if the instruction cannot be executed |
 | `reason` | `str` | Why it's infeasible (if applicable) |
 | `original_instruction` | `str` | The original input string |
+| `tag_filter` | `List[str] \| None` | The tag filter it was grounded with |
+| `plan_id` | `str` | Unique per `ground()` call (cache hits too); ignored when comparing plans |
 | `to_json()` | method | Serialize the plan to a JSON string |
 
 ---
@@ -695,17 +697,28 @@ except LinguaError as e:
 
 | Service | Type | Description |
 |---|---|---|
-| `/lingua/ground` | `GroundInstruction` | Ground a natural language instruction |
+| `/lingua/ground` | `GroundInstruction` | Ground a natural language instruction; returns the plan and its `plan_id` |
 | `/lingua/register_capability` | `RegisterCapability` | Register a capability from any node |
 | `/lingua/update_state` | `UpdateState` | Set or clear state tokens |
+| `/lingua/cancel` | `std_srvs/Empty` | Cancel the running plan and any queued one |
+
+### Actions
+
+| Action | Type | Description |
+|---|---|---|
+| `/lingua/execute` | `ExecutePlan` | Run a plan (the `plan_json` from `/lingua/ground`) and get its outcome. Feedback mirrors `ExecutionStatus`; cancelling the goal cancels the plan |
 
 ### Topics
 
-| Topic | Msg Type | Rate | Description |
+| Topic | Msg Type | QoS | Description |
 |---|---|---|---|
-| `/lingua/current_plan` | `std_msgs/String` | on change | Latest `ActionPlan` as JSON, plus `state`: the symbolic state when it was published |
-| `/lingua/capabilities` | `std_msgs/String` | 5 Hz | All registered capabilities as JSON |
-| `/lingua/execution_status` | `ExecutionStatus` | on change | Step-by-step execution progress |
+| `/lingua/current_plan` | `std_msgs/String` | reliable, volatile | Each plan from `/lingua/ground` as JSON, with its `plan_id`, `state` (the symbolic state when it was published) and each step's `ros_action`, `ros_service` and `postconditions` |
+| `/lingua/capabilities` | `std_msgs/String` | reliable, transient-local | All registered capabilities as JSON, on every registration and every 5 s |
+| `/lingua/execution_status` | `ExecutionStatus` | reliable, volatile | Progress of each plan: `plan_id`, `status`, `current_step`, `step_index` (-1 for plan-level events) and `message` |
+
+**Following a plan.** `/lingua/ground` publishes the plan and returns at once, before anything has run. To follow it, match `ExecutionStatus.plan_id` to the response's `plan_id`, or run the plan through `/lingua/execute` and wait for the result. Either way, a newer plan preempts the running one.
+
+**Delivery.** `success` is `false`, with a message saying so, when a plan is feasible but nothing is subscribed to `/lingua/current_plan` to receive it. This check counts any subscriber, so a monitor listening to the topic hides a missing dispatcher. `/lingua/current_plan` is deliberately not transient-local: a dispatcher that starts late must not run an old plan. `/lingua/capabilities` is transient-local so a late subscriber gets the current list. If you publish to it yourself, use a transient-local publisher, or the dispatcher won't match it.
 
 ### Python API Summary
 
@@ -838,9 +851,13 @@ ros2_lingua/
 │   ├── srv/
 │   │   ├── RegisterCapability.srv
 │   │   ├── GroundInstruction.srv
-│   │   └── UpdateState.srv
-│   └── msg/
-│       └── ExecutionStatus.msg
+│   │   ├── UpdateState.srv
+│   │   └── LinguaService.srv
+│   ├── msg/
+│   │   └── ExecutionStatus.msg
+│   └── action/
+│       ├── LinguaAction.action
+│       └── ExecutePlan.action
 │
 ├── ros2_lingua_mock/               # Simulation layer: zero real hardware needed
 │   ├── ros2_lingua_mock/

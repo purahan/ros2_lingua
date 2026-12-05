@@ -9,7 +9,14 @@ natural language instructions via the /lingua/ground service, and
 receive back a structured ActionPlan as JSON.
 
 The node also publishes the current plan to /lingua/current_plan so
-the dispatcher node can pick it up and execute it.
+the dispatcher node can pick it up and execute it. Each published step
+carries its capability's ros_action, ros_service and postconditions, so
+the dispatcher does not depend on its capability cache being up to date.
+
+/lingua/capabilities is published reliable + transient-local (the latest
+list reaches subscribers that start later) on every registration and
+every 5 seconds. /lingua/current_plan is deliberately NOT transient-local:
+a dispatcher that starts late must not run an old plan.
 """
 
 import json
@@ -20,6 +27,7 @@ import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Empty, String
 
 from ros2_lingua_core import (
@@ -29,6 +37,13 @@ from ros2_lingua_core import (
 )
 from ros2_lingua_core.backends import AnthropicBackend, OllamaBackend, OpenAIBackend
 from ros2_lingua_interfaces.srv import GroundInstruction, RegisterCapability, UpdateState
+
+# Latest capability list, kept for subscribers that start later
+CAPABILITIES_QOS = QoSProfile(
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+)
 
 
 class GroundingNode(Node):
@@ -42,8 +57,9 @@ class GroundingNode(Node):
     - Track robot state updates from other nodes
     """
 
-    def __init__(self):
-        super().__init__("lingua_grounding_node")
+    def __init__(self, **kwargs):
+        # kwargs go to rclpy.node.Node, e.g. parameter_overrides in tests
+        super().__init__("lingua_grounding_node", **kwargs)
 
         # --- Parameters ---
         self.declare_parameter("llm_backend", "openai")  # openai | anthropic | ollama | mock
@@ -82,7 +98,7 @@ class GroundingNode(Node):
 
         # --- Publishers ---
         self._plan_pub = self.create_publisher(String, "lingua/current_plan", 10)
-        self._caps_pub = self.create_publisher(String, "lingua/capabilities", 10)
+        self._caps_pub = self.create_publisher(String, "lingua/capabilities", CAPABILITIES_QOS)
 
         # Publish capabilities periodically so new nodes can inspect them
         self._caps_timer = self.create_timer(5.0, self._publish_capabilities)
@@ -149,6 +165,7 @@ class GroundingNode(Node):
             self.get_logger().info(f"Registered capability: '{capability.name}'")
             response.success = True
             response.message = f"Capability '{capability.name}' registered."
+            self._publish_capabilities()
         except Exception as e:
             self.get_logger().error(f"Failed to register capability: {e}")
             response.success = False
@@ -165,23 +182,35 @@ class GroundingNode(Node):
 
         try:
             plan = self._engine.ground(instruction, tag_filter=tag_filter)
-            plan_json = plan.to_json()
+            response.plan_id = plan.plan_id
 
-            response.success = plan.feasible
-            response.plan_json = plan_json
-            response.message = plan.reason if not plan.feasible else "OK"
-
-            if plan.feasible:
-                # Publish for the dispatcher node, with a snapshot of the symbolic
-                # state so the dispatcher's view of it starts from the real state.
-                published = plan.to_dict()
-                published["state"] = sorted(self._registry.get_state())
-                msg = String()
-                msg.data = json.dumps(published, indent=2)
-                self._plan_pub.publish(msg)
-                self.get_logger().info(f"Plan generated: {len(plan.steps)} step(s).")
-            else:
+            if not plan.feasible:
+                response.success = False
+                response.plan_json = plan.to_json()
+                response.message = plan.reason
                 self.get_logger().warn(f"Instruction not feasible: {plan.reason}")
+                return response
+
+            plan_json = json.dumps(self._executable_plan(plan), indent=2)
+            response.plan_json = plan_json
+            self.get_logger().info(f"Plan {plan.plan_id} generated: {len(plan.steps)} step(s).")
+
+            # Reliable delivery only reaches dispatchers that are already
+            # subscribed, so say so instead of reporting a plan nobody runs.
+            if self._plan_pub.get_subscription_count() == 0:
+                response.success = False
+                response.message = (
+                    "Plan is feasible but was not executed: no dispatcher is "
+                    "subscribed to lingua/current_plan."
+                )
+                self.get_logger().warn(response.message)
+                return response
+
+            msg = String()
+            msg.data = plan_json
+            self._plan_pub.publish(msg)
+            response.success = True
+            response.message = "OK"
 
         except Exception as e:
             self.get_logger().error(f"Grounding error: {e}")
@@ -190,6 +219,22 @@ class GroundingNode(Node):
             response.message = str(e)
 
         return response
+
+    def _executable_plan(self, plan) -> dict:
+        """
+        The plan as the dispatcher runs it: a snapshot of the symbolic state, so
+        the dispatcher's view of it starts from the real state, and each step's
+        routing (ros_action, ros_service, postconditions) from the registry.
+        """
+        published = plan.to_dict()
+        published["state"] = sorted(self._registry.get_state())
+        for step in published["steps"]:
+            capability = self._registry.get(step["capability_name"])
+            if capability is not None:
+                step["ros_action"] = capability.ros_action
+                step["ros_service"] = capability.ros_service
+                step["postconditions"] = list(capability.postconditions)
+        return published
 
     def _handle_update_state(self, request, response):
         """Update the robot's symbolic state."""

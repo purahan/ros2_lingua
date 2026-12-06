@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>ros2_lingua_cpp</name>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <description>
     C++ header-only library for integrating ROS 2 C++ nodes with ros2_lingua.
     Provides lingua::LinguaMixin and lingua::Capability — the C++ equivalents

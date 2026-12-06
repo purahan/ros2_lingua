@@ -22,7 +22,7 @@ from .registry import CapabilityRegistry
 from .schema import Capability, CapabilityParameter, Tags
 from .validator import ParameterValidator, validate_parameters
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __author__ = "ros2_lingua contributors"
 
 __all__ = [

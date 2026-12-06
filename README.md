@@ -1151,6 +1151,7 @@ ros2_lingua/
 │   └── integration_examples.py     # Integration patterns to copy and adapt (not runnable as-is)
 ├── ruff.toml                       # Python linting config
 ├── .gitignore
+├── CHANGELOG.md                    # What changed in each release, and how to upgrade
 ├── CONTRIBUTING.md
 ├── LICENSE
 └── README.md
@@ -1167,6 +1168,7 @@ If you use `ros2_lingua` in your research or build on it, please cite:
   author    = {Gupta, Purahan},
   title     = {ros2\_lingua: A Structured LLM Grounding Engine for ROS 2 Robots},
   year      = {2026},
+  version   = {0.2.0},
   publisher = {GitHub},
   journal   = {GitHub repository},
   url       = {https://github.com/purahan/ros2_lingua},

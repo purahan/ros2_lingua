@@ -15,6 +15,9 @@ string plan_id
 string message
 # Index of the step that failed, in the steps being run when it failed; -1 if none
 int32 failed_step_index
+# Why the plan was rejected before it ran, as an ros2_lingua_core ErrorCode
+# value (e.g. "unknown_capability", "invalid_parameters"); empty otherwise
+string error_code
 ---
 # ── Feedback ──────────────────────────────────────────────────
 # One message per ExecutionStatus published for this plan

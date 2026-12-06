@@ -38,7 +38,7 @@ from ros2_lingua.dispatch_config import DispatchConfig
 from ros2_lingua.dispatcher_node import CAPABILITIES_QOS, DispatcherNode
 from ros2_lingua.grounding_node import GroundingNode
 from ros2_lingua.lingua_action_server import LinguaActionServer
-from ros2_lingua_core import Capability, RecoveryPlanner
+from ros2_lingua_core import Capability, CapabilityParameter, RecoveryPlanner
 from ros2_lingua_interfaces.action import ExecutePlan
 from ros2_lingua_interfaces.srv import UpdateState
 
@@ -175,6 +175,13 @@ class TestReplanThroughGroundingNode(_SpinningTest):
         cls.client = ActionClient(cls.harness, ExecutePlan, "lingua/execute")
         cls.start(cls.grounding, cls.dispatcher, cls.robot, cls.harness)
         assert cls.client.wait_for_server(timeout_sec=10.0)
+        # Broadcast it as a registration through the service would, so the
+        # dispatcher's registry copy has it (plans are checked against it, #6)
+        cls.grounding._publish_capabilities()
+        deadline = time.monotonic() + 10.0
+        while "flaky" not in cls.dispatcher._capability_map:
+            assert time.monotonic() < deadline, "dispatcher never got the capabilities"
+            time.sleep(0.05)
 
     def test_failed_step_is_replanned_by_the_grounding_node(self):
         self.assertIsInstance(self.dispatcher._recovery_planner, RecoveryPlanner)
@@ -244,6 +251,65 @@ class TestFallback(_SpinningTest):
         )
 
 
+class TestFallbackIsChecked(_SpinningTest):
+    """A fallback whose parameters don't fit its capability is not run (#6)."""
+
+    NS = "fallback_checked_test"
+
+    @classmethod
+    def setUpClass(cls):
+        if not rclpy.ok():
+            rclpy.init()
+        cls.dispatcher = DispatcherNode(
+            namespace=cls.NS,
+            parameter_overrides=[
+                Parameter("recovery.enabled", value=True),
+                Parameter("recovery.max_retries", value=0),
+                Parameter("recovery.enable_replan", value=False),
+                Parameter("recovery.safe_fallback", value="ok_step"),
+                Parameter("recovery.safe_fallback_params", value='{"speed": 5.0}'),
+            ],
+        )
+        cls.robot = RecoveryTestRobot(cls.NS)
+        cls.harness = Node("fallback_checked_harness", namespace=cls.NS)
+        fallback = Capability(
+            name="ok_step",
+            description="Go home",
+            ros_action=f"{ROBOT}/lingua",
+            parameters=[
+                CapabilityParameter(
+                    "speed", "float", "Speed", required=False, default=0.5, maximum=1.0
+                )
+            ],
+        )
+        caps_pub = cls.harness.create_publisher(String, "lingua/capabilities", CAPABILITIES_QOS)
+        caps_pub.publish(
+            String(data=json.dumps([_capability("broken").to_dict(), fallback.to_dict()]))
+        )
+        cls.harness.create_service(
+            UpdateState,
+            "lingua/update_state",
+            lambda req, res: setattr(res, "success", True) or res,
+        )
+        cls.client = ActionClient(cls.harness, ExecutePlan, "lingua/execute")
+        cls.start(cls.dispatcher, cls.robot, cls.harness)
+        assert cls.client.wait_for_server(timeout_sec=10.0)
+        deadline = time.monotonic() + 10.0
+        while "ok_step" not in cls.dispatcher._capability_map:
+            assert time.monotonic() < deadline, "dispatcher never got the capabilities"
+            time.sleep(0.05)
+
+    def test_bad_fallback_parameters_are_not_sent(self):
+        status, result, feedback = _execute(self.client, _plan("broken"))
+
+        self.assertEqual(status, GoalStatus.STATUS_ABORTED)
+        self.assertIn("fallback 'ok_step' was not run", result.message)
+        self.assertIn("speed", result.message)
+        self.assertEqual(self.robot.calls, ["broken"])  # the fallback never reached the robot
+        self.assertNotIn("FALLBACK", feedback)
+        self.assertEqual(feedback[-1], "RECOVERY_FAILED")
+
+
 CONFIG_MODULE = """
 from ros2_lingua.dispatch_config import DispatchConfig
 from ros2_lingua_core import RecoveryConfig, RecoveryPlanner
@@ -300,6 +366,10 @@ class TestConfiguration(unittest.TestCase):
         )
         self.addCleanup(node.destroy_node)
         return node
+
+    def test_plans_are_verified_unless_turned_off(self):
+        self.assertTrue(self._dispatcher()._verify_plans)
+        self.assertFalse(self._dispatcher(("verify_plans", False))._verify_plans)
 
     def test_recovery_is_off_by_default(self):
         self.assertIsNone(self._dispatcher()._recovery_planner)

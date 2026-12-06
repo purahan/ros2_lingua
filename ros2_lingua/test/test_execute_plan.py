@@ -70,13 +70,48 @@ def _plan(plan_id, *names):
     return plan
 
 
+def _registered(name, **fields):
+    return Capability(name=name, description=f"test step {name}", ros_action=ROBOT_ACTION, **fields)
+
+
+# What the dispatcher's registry copy holds: plans are checked against it (#6)
+REGISTERED = [
+    _registered("ok_step"),
+    _registered("fail_step"),
+    _registered("slow_step"),
+    _registered(
+        "move",
+        parameters=[
+            CapabilityParameter("location", "string", "Where", enum=["table", "door"]),
+            CapabilityParameter(
+                "speed", "float", "Speed", required=False, default=0.5, minimum=0.1, maximum=1.0
+            ),
+        ],
+    ),
+]
+
+
+def _publish_capabilities(harness, dispatcher, capabilities):
+    """Broadcast a registry and wait until the dispatcher has it."""
+    harness.caps_pub.publish(String(data=json.dumps([c.to_dict() for c in capabilities])))
+    names = {c.name for c in capabilities}
+    deadline = time.monotonic() + 10.0
+    while set(dispatcher._capability_map) != names:
+        assert time.monotonic() < deadline, "the dispatcher never got the capabilities"
+        time.sleep(0.05)
+
+
 class ExecuteTestRobot(LinguaActionServer, Node):
     def __init__(self):
         Node.__init__(self, ROBOT_NODE_NAME)
-        LinguaActionServer.__init__(self, ["ok_step", "fail_step", "slow_step"])
+        LinguaActionServer.__init__(
+            self, ["ok_step", "fail_step", "slow_step", "move", "late_step"]
+        )
+        self.calls = []  # (capability_name, parameters) of every goal it ran
 
     async def execute_capability(self, capability_name, parameters, goal_handle):
-        if capability_name == "ok_step":
+        self.calls.append((capability_name, dict(parameters)))
+        if capability_name in ("ok_step", "move", "late_step"):
             return True, "done", [], []
         if capability_name == "fail_step":
             return False, "gripper jammed", [], []
@@ -96,6 +131,7 @@ class Harness(Node):
         self.statuses = []
         self.state_updates = []
         self.execute_client = ActionClient(self, ExecutePlan, "lingua/execute")
+        self.caps_pub = self.create_publisher(String, "lingua/capabilities", CAPABILITIES_QOS)
         self.create_subscription(ExecutionStatus, "lingua/execution_status", self._on_status, 10)
         self.create_service(UpdateState, "lingua/update_state", self._on_update_state)
 
@@ -174,6 +210,7 @@ class TestExecutePlan(unittest.TestCase):
         assert cls.harness.execute_client.wait_for_server(timeout_sec=10.0), (
             "lingua/execute is not available"
         )
+        _publish_capabilities(cls.harness, cls.dispatcher, REGISTERED)
 
     @classmethod
     def tearDownClass(cls):
@@ -183,10 +220,8 @@ class TestExecutePlan(unittest.TestCase):
             node.destroy_node()
         rclpy.shutdown()
 
-    def test_01_plan_runs_from_its_own_routing(self):
-        """A plan succeeds with no capability broadcast; status and feedback carry its ID."""
-        self.assertEqual(self.dispatcher._capability_map, {})
-
+    def test_01_plan_runs_and_reports_progress(self):
+        """A valid plan runs; status and feedback carry its ID."""
         goal = Goal(self.harness, _plan("plan-ok", "ok_step", "ok_step"))
         status, result = goal.result()
 
@@ -307,12 +342,9 @@ class TestExecutePlan(unittest.TestCase):
             postconditions=["at({where})"],
             delete_conditions=["at({*})"],
         )
-        caps_pub = self.harness.create_publisher(String, "lingua/capabilities", CAPABILITIES_QOS)
-        caps_pub.publish(String(data=json.dumps([capability.to_dict()])))
-        deadline = time.monotonic() + 10.0
-        while "ok_step" not in self.dispatcher._capability_map:
-            self.assertLess(time.monotonic(), deadline, "capabilities never arrived")
-            time.sleep(0.05)
+        others = [c for c in REGISTERED if c.name != "ok_step"]
+        _publish_capabilities(self.harness, self.dispatcher, [capability, *others])
+        self.addCleanup(_publish_capabilities, self.harness, self.dispatcher, REGISTERED)
 
         step = {
             "capability_name": "ok_step",
@@ -328,6 +360,67 @@ class TestExecutePlan(unittest.TestCase):
 
         self.assertEqual(status, GoalStatus.STATUS_SUCCEEDED)
         self.assertIn({"set": ["at(door)"], "clear": ["at(*)"]}, self._updates_after(before))
+
+    # ── Plans are checked against the registry before they run (#6) ──
+
+    def _rejected(self, plan, error_code, failed_step_index):
+        """Run a plan that must be rejected; check nothing reached the robot."""
+        calls = len(self.robot.calls)
+        status, result = Goal(self.harness, plan).result()
+        self.assertEqual(status, GoalStatus.STATUS_ABORTED)
+        self.assertFalse(result.success)
+        self.assertEqual(result.error_code, error_code)
+        self.assertEqual(result.failed_step_index, failed_step_index)
+        self.assertIn("Plan rejected", result.message)
+        self.assertEqual(self.robot.calls[calls:], [], "a rejected plan moved the robot")
+        failed = [s for s in self.harness.statuses_for(plan["plan_id"]) if s.status == "FAILED"]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0].step_index, failed_step_index)
+        return result
+
+    def test_09_unknown_capability_is_rejected_before_anything_runs(self):
+        plan = _plan("plan-ghost", "ok_step", "ghost_step")
+        result = self._rejected(plan, "unknown_capability", 1)
+        self.assertIn("'ghost_step' is not a registered capability", result.message)
+
+    def test_10_routing_must_match_the_registry(self):
+        step = dict(_step("ok_step"), ros_action="someone_else/lingua")
+        result = self._rejected(dict(_plan("plan-hijack"), steps=[step]), "invalid_plan", 0)
+        self.assertIn("someone_else/lingua", result.message)
+
+    def test_11_bad_parameters_reject_the_whole_plan(self):
+        """The first step is fine, but the plan is rejected before it runs."""
+        steps = [_step("ok_step"), dict(_step("move"), parameters={"location": "moon"})]
+        result = self._rejected(dict(_plan("plan-moon"), steps=steps), "invalid_parameters", 1)
+        self.assertIn("moon", result.message)
+        steps = [dict(_step("move"), parameters={"location": "table", "speed": 9.0})]
+        self._rejected(dict(_plan("plan-fast"), steps=steps), "invalid_parameters", 0)
+
+    def test_12_parameters_reach_the_robot_normalised(self):
+        """Types are coerced and defaults filled in before the robot sees them."""
+        steps = [
+            dict(_step("move"), parameters={"location": "table", "speed": "0.7"}),
+            dict(_step("move"), parameters={"location": "door"}),
+        ]
+        calls = len(self.robot.calls)
+        status, _ = Goal(self.harness, dict(_plan("plan-normal"), steps=steps)).result()
+        self.assertEqual(status, GoalStatus.STATUS_SUCCEEDED)
+        self.assertEqual(
+            self.robot.calls[calls:],
+            [
+                ("move", {"location": "table", "speed": 0.7}),
+                ("move", {"location": "door", "speed": 0.5}),
+            ],
+        )
+
+    def test_13_a_capability_registered_just_after_the_plan_is_waited_for(self):
+        late = _registered("late_step")
+        goal = Goal(self.harness, _plan("plan-late", "late_step"))
+        time.sleep(0.5)
+        _publish_capabilities(self.harness, self.dispatcher, [*REGISTERED, late])
+        self.addCleanup(_publish_capabilities, self.harness, self.dispatcher, REGISTERED)
+        status, result = goal.result()
+        self.assertEqual(status, GoalStatus.STATUS_SUCCEEDED, result.message)
 
 
 MOCK_RESPONSE = json.dumps(

@@ -100,32 +100,32 @@ Most LLM-to-robot integrations today are one-off scripts i.e. they hardcode topi
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│                    ros2_lingua_core                           │
-│                  (No ROS 2 dependencies)                      │
-│                                                               │
-│   Capability / CapabilityParameter / Tags                     │
-│   CapabilityRegistry    Backward Chain Planner                │
-│   GroundingEngine       ActionPlan / ActionStep               │
-│   LLM Backends          RetryConfig    LinguaError hierarchy  │
+│                    ros2_lingua_core                          │
+│                  (No ROS 2 dependencies)                     │
+│                                                              │
+│   Capability / CapabilityParameter / Tags                    │
+│   CapabilityRegistry    Backward Chain Planner               │
+│   GroundingEngine       ActionPlan / ActionStep              │
+│   LLM Backends          RetryConfig    LinguaError hierarchy │
 └──────────────────────────────────────────────────────────────┘
                              ↕
 ┌──────────────────────────────────────────────────────────────┐
-│                      ros2_lingua                              │
-│                    (ROS 2 interface layer)                     │
-│                                                               │
-│   GroundingNode          DispatcherNode                       │
-│   LinguaMixin (Python)   ros2_lingua_interfaces               │
+│                      ros2_lingua                             │
+│                    (ROS 2 interface layer)                   │
+│                                                              │
+│   GroundingNode          DispatcherNode                      │
+│   LinguaMixin (Python)   ros2_lingua_interfaces              │
 └──────────────────────────────────────────────────────────────┘
          ↕                                    ↕
 ┌────────────────────────┐    ┌───────────────────────────────┐
-│   ros2_lingua_cpp       │    │   ros2_lingua_mock (sim)      │
-│   (header-only C++)     │    │   BalanceNode  NavNode        │
-│   LinguaMixin for C++   │    │   ManipNode    SpeechNode     │
-│   rclcpp nodes          │    │   CLI  Dashboard (port 8080)  │
+│   ros2_lingua_cpp      │    │   ros2_lingua_mock (sim)      │
+│   (header-only C++)    │    │   BalanceNode  NavNode        │
+│   LinguaMixin for C++  │    │   ManipNode    SpeechNode     │
+│   rclcpp nodes         │    │   CLI  Dashboard (port 8080)  │
 └────────────────────────┘    └───────────────────────────────┘
                              ↕
 ┌──────────────────────────────────────────────────────────────┐
-│                    Your Robot Nodes                           │
+│                    Your Robot Nodes                          │
 │   Python nodes  ·  C++ controller nodes  ·  Any combination  │
 └──────────────────────────────────────────────────────────────┘
 ```

@@ -69,7 +69,16 @@ from std_srvs.srv import Empty
 
 from ros2_lingua.dispatch_config import DispatchConfig
 from ros2_lingua.remote_grounding import RemoteGrounding
-from ros2_lingua_core import Capability, CapabilityRegistry, RecoveryConfig, RecoveryPlanner, tokens
+from ros2_lingua_core import (
+    Capability,
+    CapabilityRegistry,
+    ErrorCode,
+    ParameterValidationError,
+    ParameterValidator,
+    RecoveryConfig,
+    RecoveryPlanner,
+    tokens,
+)
 from ros2_lingua_interfaces.action import ExecutePlan, LinguaAction
 from ros2_lingua_interfaces.msg import ExecutionStatus
 from ros2_lingua_interfaces.srv import LinguaService, Replan, UpdateState
@@ -79,6 +88,9 @@ CANCEL_TIMEOUT_SEC = 5.0
 
 # How long to wait for a server to appear before treating it as unavailable
 SERVER_WAIT_SEC = 5.0
+
+# How long a plan waits for a capability missing from the broadcast registry copy
+CAPABILITY_WAIT_SEC = 2.0
 
 # Outcomes of _wait_for_future
 DONE = "done"
@@ -105,6 +117,7 @@ class _PlanJob:
     success: bool = False
     message: str = ""
     failed_step_index: int = -1
+    error_code: str = ""  # set when the plan is rejected before it runs
 
     @property
     def plan_id(self) -> str:
@@ -129,6 +142,12 @@ class DispatcherNode(Node):
         allow_demo_mode (bool):   Simulate steps whose server is unavailable
                                   and report them as successful. Default: False.
                                   Never enable this on a real robot.
+        verify_plans (bool):      Check every plan against the registry (the
+                                  lingua/capabilities broadcast) before it runs:
+                                  registered capabilities, routing that matches
+                                  the registry, valid parameters. Replanned steps
+                                  and the safe fallback are checked too. A plan
+                                  that fails runs nothing. Default: True.
         dispatch_config_module (str): Python module to load a DispatchConfig
                                   and/or RecoveryPlanner from, e.g.
                                   "my_robot.lingua_config". It may define
@@ -162,6 +181,8 @@ class DispatcherNode(Node):
 
         self.declare_parameter("step_timeout_sec", 60.0)
         self.declare_parameter("allow_demo_mode", False)
+        # Check every plan against the registry before running it
+        self.declare_parameter("verify_plans", True)
         self.declare_parameter("dispatch_config_module", "")
         self.declare_parameter("recovery.enabled", False)
         self.declare_parameter("recovery.max_retries", 2)
@@ -172,6 +193,8 @@ class DispatcherNode(Node):
         self.declare_parameter("recovery.replan_timeout_sec", 30.0)
         self._step_timeout = self.get_parameter("step_timeout_sec").value
         self._allow_demo_mode = self.get_parameter("allow_demo_mode").value
+        self._verify_plans = self.get_parameter("verify_plans").value
+        self._validator = ParameterValidator()
         self._dispatch_config = dispatch_config
         self._recovery_planner = recovery_planner
 
@@ -285,6 +308,11 @@ class DispatcherNode(Node):
             else "recovery=off"
         )
         self.get_logger().info(f"DispatcherNode ready ({recovery_status}).")
+        if not self._verify_plans:
+            self.get_logger().warn(
+                "verify_plans is OFF: plans run without being checked against the "
+                "registry. Any process on the graph can send the robot any step."
+            )
         if self._allow_demo_mode:
             self.get_logger().warn(
                 "allow_demo_mode is ON: steps whose server is unavailable are "
@@ -481,6 +509,7 @@ class DispatcherNode(Node):
         result.success = job.success
         result.message = job.message
         result.failed_step_index = job.failed_step_index
+        result.error_code = job.error_code
         if job.success:
             goal_handle.succeed()
         elif goal_handle.is_cancel_requested:
@@ -605,6 +634,79 @@ class DispatcherNode(Node):
             return [], []
         return CapabilityRegistry.effects(capability, parameters)
 
+    def _wait_for_capability(self, name: str) -> dict | None:
+        """The registry copy's entry for name, waiting briefly for the broadcast."""
+        deadline = time.monotonic() + CAPABILITY_WAIT_SEC
+        while True:
+            data = self._capability_map.get(name)
+            if data is not None or time.monotonic() >= deadline:
+                return data
+            if self._cancel_event.is_set() or self._shutdown_event.is_set():
+                return None
+            time.sleep(0.05)
+
+    def _check_plan_steps(self, steps: list) -> tuple:
+        """
+        Check steps against the registry before any of them runs (issue #6).
+
+        Each step must name a registered capability, any routing it carries
+        must match the registered ros_action/ros_service, and its parameters
+        must pass ParameterValidator (types, required, minimum/maximum/enum).
+
+        Returns (checked_steps, None) with parameters normalised (defaults
+        filled in, types coerced), or (None, (message, error_code, index)).
+        """
+        if not self._verify_plans:
+            return steps, None
+        checked = []
+        for index, step in enumerate(steps):
+
+            def reject(message, code, index=index):
+                return None, (f"Plan rejected at step {index + 1}: {message}", code, index)
+
+            if not isinstance(step, dict):
+                return reject("not an object", ErrorCode.INVALID_PLAN)
+            name = step.get("capability_name")
+            params = step.get("parameters", {})
+            if not isinstance(name, str) or not name:
+                return reject("no capability_name", ErrorCode.INVALID_PLAN)
+            if not isinstance(params, dict):
+                return reject(f"'{name}' parameters must be an object", ErrorCode.INVALID_PLAN)
+
+            data = self._wait_for_capability(name)
+            if data is None:
+                return reject(
+                    f"'{name}' is not a registered capability", ErrorCode.UNKNOWN_CAPABILITY
+                )
+            try:
+                capability = Capability.from_dict(data)
+            except (KeyError, TypeError, ValueError) as e:
+                return reject(f"registered '{name}' is unreadable: {e}", ErrorCode.INTERNAL_ERROR)
+
+            for field_name in ("ros_action", "ros_service"):
+                if field_name in step and step[field_name] != getattr(capability, field_name):
+                    return reject(
+                        f"'{name}' is routed to {field_name} {step[field_name]!r}, but it is "
+                        f"registered with {getattr(capability, field_name)!r}",
+                        ErrorCode.INVALID_PLAN,
+                    )
+
+            try:
+                normalised = self._validator.validate(capability, params)
+            except ParameterValidationError as e:
+                return reject(str(e), ErrorCode.INVALID_PARAMETERS)
+            checked.append(dict(step, parameters=normalised))
+        return checked, None
+
+    def _reject_plan(self, problem: tuple, instruction: str, status: str = "FAILED") -> tuple:
+        """Report a plan (or part of one) the registry check rejected; nothing ran."""
+        message, code, index = problem
+        self.get_logger().error(message)
+        if self._active_job is not None:
+            self._active_job.error_code = code
+        self._publish_status(status, instruction=instruction, step_index=index, message=message)
+        return False, message, index
+
     def _lookup_capability(self, capability_name: str) -> dict | None:
         """The running plan's routing for a capability, else the broadcast registry."""
         return self._plan_routes.get(capability_name) or self._capability_map.get(capability_name)
@@ -625,6 +727,11 @@ class DispatcherNode(Node):
 
         self.get_logger().info(f"Executing plan {plan_id}: '{instruction}' ({total} steps)")
         self._publish_status("STARTED", instruction=instruction)
+
+        # Every step is checked before the first one moves the robot
+        steps, problem = self._check_plan_steps(steps)
+        if problem:
+            return self._reject_plan(problem, instruction)
 
         # Reset recovery planner state for this new plan
         if self._recovery_planner:
@@ -723,10 +830,14 @@ class DispatcherNode(Node):
                     step_index=i,
                     message=f"{len(decision.new_plan.steps)} new step(s)",
                 )
-                # Replace remaining steps with the new plan
-                steps = [
+                # Replace remaining steps with the new plan, once it passes the check
+                new_steps = [
                     s.to_dict() if hasattr(s, "to_dict") else s for s in decision.new_plan.steps
                 ]
+                new_steps, problem = self._check_plan_steps(new_steps)
+                if problem:
+                    return self._reject_plan(problem, instruction, status="RECOVERY_FAILED")
+                steps = new_steps
                 self._load_routes(steps)
                 i = 0  # restart from the beginning of the new plan
                 continue
@@ -735,6 +846,24 @@ class DispatcherNode(Node):
                 fallback_name = self._recovery_planner.config.safe_fallback
                 fallback_params = self._recovery_planner.config.safe_fallback_params
                 self.get_logger().warn(f"Recovery: executing fallback '{fallback_name}'")
+                fallback, problem = self._check_plan_steps(
+                    [{"capability_name": fallback_name, "parameters": fallback_params}]
+                )
+                if problem:
+                    message = (
+                        f"Step '{cap_name}' failed; fallback '{fallback_name}' was not run: "
+                        f"{problem[0]}"
+                    )
+                    self.get_logger().error(message)
+                    self._publish_status(
+                        "RECOVERY_FAILED",
+                        step=cap_name,
+                        instruction=instruction,
+                        step_index=i,
+                        message=message,
+                    )
+                    return False, message, i
+                fallback_params = fallback[0]["parameters"]
                 self._publish_status(
                     "FALLBACK", step=fallback_name, instruction=instruction, step_index=i
                 )

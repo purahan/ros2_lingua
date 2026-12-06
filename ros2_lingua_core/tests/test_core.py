@@ -585,7 +585,7 @@ class TestErrorModel:
     def test_every_code_is_listed(self):
         codes = {v for k, v in vars(ErrorCode).items() if k.isupper() and k != "ALL"}
         assert codes == ErrorCode.ALL
-        assert len(codes) == 10
+        assert len(codes) == 11
 
     def test_dispatch_errors_are_deprecated(self):
         import ros2_lingua_core

@@ -46,6 +46,7 @@ class ErrorCode:
     UNSATISFIED_PRECONDITION = "unsatisfied_precondition"  # nothing produces a needed token
     CIRCULAR_DEPENDENCY = "circular_dependency"  # the prerequisite chain loops or is too deep
     OUT_OF_ORDER = "out_of_order"  # the plan produces a needed token too late
+    INVALID_PLAN = "invalid_plan"  # malformed, or routed differently from the registry
     INTERNAL_ERROR = "internal_error"  # an unexpected exception
 
     ALL = frozenset(
@@ -59,6 +60,7 @@ class ErrorCode:
             UNSATISFIED_PRECONDITION,
             CIRCULAR_DEPENDENCY,
             OUT_OF_ORDER,
+            INVALID_PLAN,
             INTERNAL_ERROR,
         }
     )

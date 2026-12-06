@@ -737,7 +737,16 @@ ros2_lingua trusts every process on its ROS 2 graph. Anything that can reach the
 - register capabilities, or replace existing ones (`/lingua/register_capability`), and change the symbolic state (`/lingua/update_state`);
 - run plans, by publishing to `/lingua/current_plan` or sending `/lingua/execute` goals, and cancel them (`/lingua/cancel`). A plan names the action or service each step goes to, so a hand-written plan can direct the dispatcher at any `LinguaAction` or `LinguaService` server.
 
-`auto_execute:=false` puts a person between the language model and the robot. It is **not** access control: it does nothing about other processes publishing plans directly. Parameter types and limits, preconditions and unknown capabilities are checked when a plan is grounded. The dispatcher does not re-check plans it receives from elsewhere.
+`auto_execute:=false` puts a person between the language model and the robot. It is **not** access control: it does nothing about other processes publishing plans directly.
+
+**The dispatcher checks every plan before it runs.** However a plan arrives (`/lingua/current_plan`, `/lingua/execute`, a replan or the safe fallback), the dispatcher checks it against the registry, as broadcast on `/lingua/capabilities`, before the first step moves the robot:
+- every step must name a registered capability;
+- any `ros_action`/`ros_service` the plan carries must match the registered one, so a hand-written plan can't route a step to some other server;
+- parameters must have the right types and stay within their limits, with defaults filled in.
+
+If anything fails, nothing runs: the plan ends `FAILED`, and the `/lingua/execute` result carries `error_code` (`unknown_capability`, `invalid_parameters` or `invalid_plan`). A capability the dispatcher hasn't heard of yet is waited for for up to 2 seconds. Grounding also checks preconditions, which the dispatcher can't: it doesn't own the state. The check can be turned off with the dispatcher's `verify_plans:=false` parameter, which logs a warning.
+
+This protects against malformed, edited, stale or hand-made plans. It doesn't stop a process that registers its own capability and then uses it.
 
 To limit who can reach the graph:
 
@@ -844,9 +853,10 @@ class MyBackend:
 | `unsatisfied_precondition` | No capability produces a state token the plan needs |
 | `circular_dependency` | The prerequisite chain loops, or is too deep |
 | `out_of_order` | The plan produces a token it needs only in a later step |
+| `invalid_plan` | (dispatcher) A plan is malformed, or routes a step differently from the registry |
 | `internal_error` | Something unexpected went wrong |
 
-The values are constants on `ErrorCode`. ROS callers get the same code in `GroundInstruction.Response.error_code` and in the plan JSON.
+The values are constants on `ErrorCode`. ROS callers get the same code in `GroundInstruction.Response.error_code` and in the plan JSON. When the dispatcher rejects a plan before running it, the `/lingua/execute` result's `error_code` uses the same values.
 
 ```python
 from ros2_lingua_core import ErrorCode
@@ -1181,7 +1191,7 @@ If you use `ros2_lingua` in your research or build on it, please cite:
 - [x] **Parameter validation**: types, required fields and `minimum`/`maximum`/`enum` limits, checked when a plan is grounded
 - [x] **Error recovery planner**: retry, replan and safe fallback on step failure, configurable from launch files
 - [x] **Plan-then-confirm**: review plans before the robot moves (`auto_execute:=false`)
-- [ ] **Re-check plans in the dispatcher**: validate plans that arrive from outside the grounding node too (#6)
+- [x] **Plan checks in the dispatcher**: every plan, however it arrives, is checked against the registry before it runs
 
 ---
 

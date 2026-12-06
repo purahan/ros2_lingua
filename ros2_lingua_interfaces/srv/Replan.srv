@@ -22,3 +22,5 @@ bool success
 string plan_json
 string message
 string plan_id
+# Why the new plan is infeasible (an ErrorCode value); empty when it is feasible
+string error_code

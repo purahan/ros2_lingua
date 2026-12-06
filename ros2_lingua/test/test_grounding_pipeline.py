@@ -415,6 +415,9 @@ class TestGroundingPipeline(unittest.TestCase):
         self.assertIn("location_name", plan["reason"])
         self.assertIn("not one of", plan["reason"])
         self.assertEqual(result.message, plan["reason"])
+        # ... and a machine-readable code (issue #49)
+        self.assertEqual(result.error_code, "invalid_parameters")
+        self.assertEqual(plan["error_code"], "invalid_parameters")
 
     def test_13_plan_published_on_success(self):
         """
@@ -426,6 +429,8 @@ class TestGroundingPipeline(unittest.TestCase):
         result, published = self.node.ground_and_receive("go to the table")
 
         self.assertTrue(result.dispatched)
+        self.assertEqual(result.error_code, "")
+        self.assertIsNone(published["error_code"])
         self.assertEqual(published["plan_id"], result.plan_id)
         self.assertIn("plan_snapshot_token", published["state"])
         self.assertEqual(published, json.loads(result.plan_json))

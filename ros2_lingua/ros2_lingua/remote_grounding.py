@@ -22,7 +22,7 @@ dispatch_config_module, so a custom planner can replan too.
 import json
 from collections.abc import Iterable
 
-from ros2_lingua_core import ActionPlan, ActionStep
+from ros2_lingua_core import ActionPlan, ActionStep, ErrorCode
 from ros2_lingua_interfaces.srv import Replan
 
 
@@ -73,9 +73,14 @@ class RemoteGrounding:
         request.state_clear = sorted(self._state_clear)
         request.failed_step = self.failed_step
 
-        def infeasible(reason: str) -> ActionPlan:
+        def infeasible(reason: str, code: str = ErrorCode.INTERNAL_ERROR) -> ActionPlan:
+            # Failures here (no answer, cancelled, bad reply) are not the planner's
             return ActionPlan(
-                steps=[], original_instruction=instruction, feasible=False, reason=reason
+                steps=[],
+                original_instruction=instruction,
+                feasible=False,
+                reason=reason,
+                error_code=code,
             )
 
         if not self._client.wait_for_service(timeout_sec=2.0):
@@ -91,7 +96,10 @@ class RemoteGrounding:
 
         response = future.result()
         if not response.success:
-            return infeasible(response.message or "Replanning failed.")
+            return infeasible(
+                response.message or "Replanning failed.",
+                response.error_code or ErrorCode.INTERNAL_ERROR,
+            )
 
         try:
             data = json.loads(response.plan_json)

@@ -26,8 +26,14 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from .errors import (
+    CircularDependencyError,
+    ErrorCode,
+    HallucinationError,
+    InfeasibleError,
+    LinguaError,
     LLMBackendError,
     ParameterValidationError,
+    UnsatisfiablePreconditionError,
 )
 from .registry import CapabilityRegistry
 from .validator import ParameterValidator
@@ -98,6 +104,9 @@ class ActionPlan:
     reason: If not feasible, explains why
     tag_filter: The tag filter the instruction was grounded with (None for no
                 filter), so a replan can use the same one
+    error_code: Why the plan is infeasible, as one of ErrorCode (None if feasible)
+    error_details: Values behind error_code (e.g. the unknown capability's name),
+             used by raise_if_infeasible(); not serialized
     plan_id: Unique ID for this plan, used to match execution status to it.
              GroundingEngine.ground() gives every call a new one, cache hits included.
              It names one grounding call, so it is ignored when comparing plans.
@@ -108,6 +117,8 @@ class ActionPlan:
     feasible: bool = True
     reason: str = ""
     tag_filter: list[str] | None = None
+    error_code: str | None = None
+    error_details: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
     plan_id: str = field(default_factory=lambda: uuid.uuid4().hex, compare=False)
 
     def to_dict(self) -> dict:
@@ -116,12 +127,64 @@ class ActionPlan:
             "original_instruction": self.original_instruction,
             "feasible": self.feasible,
             "reason": self.reason,
+            "error_code": self.error_code,
             "tag_filter": self.tag_filter,
             "steps": [s.to_dict() for s in self.steps],
         }
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), indent=2)
+
+    def raise_if_infeasible(self) -> None:
+        """
+        Raise the most specific exception for an infeasible plan; do nothing
+        if it is feasible. The exception carries .plan and .error_code.
+
+            unknown_capability       -> HallucinationError
+            unsatisfied_precondition -> UnsatisfiablePreconditionError
+            circular_dependency      -> CircularDependencyError
+            invalid_parameters       -> ParameterValidationError
+            llm_error                -> LLMBackendError (or the backend's subclass)
+            anything else            -> InfeasibleError
+        """
+        if self.feasible:
+            return
+        details = self.error_details
+        code = self.error_code
+        exc: LinguaError
+        if code == ErrorCode.UNKNOWN_CAPABILITY:
+            exc = HallucinationError(details.get("capability_name", ""))
+        elif code == ErrorCode.UNSATISFIED_PRECONDITION:
+            exc = UnsatisfiablePreconditionError(
+                details.get("precondition", ""), details.get("required_by", "")
+            )
+        elif code == ErrorCode.CIRCULAR_DEPENDENCY:
+            exc = CircularDependencyError(self.reason)
+        elif code == ErrorCode.INVALID_PARAMETERS:
+            exc = ParameterValidationError(
+                details.get("capability_name", ""), list(details.get("failures") or [self.reason])
+            )
+        elif code == ErrorCode.LLM_ERROR:
+            original = details.get("backend_error")
+            cls = type(original) if isinstance(original, LLMBackendError) else LLMBackendError
+            exc = cls(self.reason, original=original)
+        else:
+            exc = InfeasibleError(self.reason)
+        exc.plan = self
+        exc.error_code = code
+        raise exc
+
+
+def _infeasible(instruction: str, reason: str, code: str, **details: Any) -> "ActionPlan":
+    """An infeasible plan with its error code (see ErrorCode)."""
+    return ActionPlan(
+        steps=[],
+        original_instruction=instruction,
+        feasible=False,
+        reason=reason,
+        error_code=code,
+        error_details=details,
+    )
 
 
 # ------------------------------------------------------------------
@@ -243,11 +306,10 @@ class GroundingEngine:
 
     def _ground(self, instruction: str, tag_filter: list[str] | None) -> ActionPlan:
         if not self._registry.get_all():
-            return ActionPlan(
-                steps=[],
-                original_instruction=instruction,
-                feasible=False,
-                reason="No capabilities are registered. Nodes must register before grounding.",
+            return _infeasible(
+                instruction,
+                "No capabilities are registered. Nodes must register before grounding.",
+                ErrorCode.NO_CAPABILITIES,
             )
 
         # Check cache if both TTL and capacity are enabled.
@@ -302,20 +364,12 @@ class GroundingEngine:
                 raw_response = self._backend.complete(messages)
             except LLMBackendError as e:
                 logger.error(f"LLM backend failed: {e}")
-                return ActionPlan(
-                    steps=[],
-                    original_instruction=instruction,
-                    feasible=False,
-                    reason=f"LLM backend error: {e}",
+                return _infeasible(
+                    instruction, f"LLM backend error: {e}", ErrorCode.LLM_ERROR, backend_error=e
                 )
             except Exception as e:
                 logger.error(f"Unexpected grounding error: {e}")
-                return ActionPlan(
-                    steps=[],
-                    original_instruction=instruction,
-                    feasible=False,
-                    reason=f"Unexpected error: {e}",
-                )
+                return _infeasible(instruction, f"Unexpected error: {e}", ErrorCode.INTERNAL_ERROR)
 
             try:
                 plan = self._parse_response(raw_response, instruction)
@@ -335,12 +389,7 @@ class GroundingEngine:
 
             except Exception as e:
                 logger.error(f"Unexpected grounding error: {e}")
-                return ActionPlan(
-                    steps=[],
-                    original_instruction=instruction,
-                    feasible=False,
-                    reason=f"Unexpected error: {e}",
-                )
+                return _infeasible(instruction, f"Unexpected error: {e}", ErrorCode.INTERNAL_ERROR)
 
             try:
                 if plan.feasible and self._auto_chain:
@@ -360,18 +409,12 @@ class GroundingEngine:
                 return plan
             except Exception as e:
                 logger.error(f"Unexpected grounding error: {e}")
-                return ActionPlan(
-                    steps=[],
-                    original_instruction=instruction,
-                    feasible=False,
-                    reason=f"Unexpected error: {e}",
-                )
+                return _infeasible(instruction, f"Unexpected error: {e}", ErrorCode.INTERNAL_ERROR)
 
-        return ActionPlan(
-            steps=[],
-            original_instruction=instruction,
-            feasible=False,
-            reason=last_parse_error or "No response attempts were configured.",
+        return _infeasible(
+            instruction,
+            last_parse_error or "No response attempts were configured.",
+            ErrorCode.INVALID_LLM_RESPONSE,
         )
 
     def _parse_response(self, raw: str, instruction: str) -> ActionPlan:
@@ -390,11 +433,10 @@ class GroundingEngine:
         data = json.loads(cleaned)
 
         def invalid_response(message: str) -> ActionPlan:
-            return ActionPlan(
-                steps=[],
-                original_instruction=instruction,
-                feasible=False,
-                reason=f"LLM returned invalid response: {message}",
+            return _infeasible(
+                instruction,
+                f"LLM returned invalid response: {message}",
+                ErrorCode.INVALID_LLM_RESPONSE,
             )
 
         if not isinstance(data, dict):
@@ -420,14 +462,12 @@ class GroundingEngine:
                 return invalid_response(f"steps[{index}].parameters must be an object")
             # Validate that the capability actually exists
             if self._registry.get(cap_name) is None:
-                return ActionPlan(
-                    steps=[],
-                    original_instruction=instruction,
-                    feasible=False,
-                    reason=(
-                        f"LLM referenced unknown capability '{cap_name}'. "
-                        "This is a hallucination — the capability is not registered."
-                    ),
+                return _infeasible(
+                    instruction,
+                    f"LLM referenced unknown capability '{cap_name}'. "
+                    "This is a hallucination — the capability is not registered.",
+                    ErrorCode.UNKNOWN_CAPABILITY,
+                    capability_name=cap_name,
                 )
             steps.append(
                 ActionStep(
@@ -439,42 +479,34 @@ class GroundingEngine:
 
         # Parameter validation — coerce types and check required fields
         if self._validator and steps and feasible:
-            validated_steps = []
-            validation_failures = []
-
-            for step in steps:
-                cap = self._registry.get(step.capability_name)
-                if cap is None or not cap.parameters:
-                    validated_steps.append(step)
-                    continue
-                try:
-                    coerced = self._validator.validate(
-                        cap, step.parameters, strict=self._strict_params
-                    )
-                    validated_steps.append(
-                        ActionStep(
-                            capability_name=step.capability_name,
-                            parameters=coerced,
-                            rationale=step.rationale,
-                        )
-                    )
-                except ParameterValidationError as e:
-                    validation_failures.append(str(e))
-
-            if validation_failures:
-                return ActionPlan(
-                    steps=[],
-                    original_instruction=instruction,
-                    feasible=False,
-                    reason=("Parameter validation failed:\n" + "\n".join(validation_failures)),
+            lookup = {s.capability_name: self._registry.get(s.capability_name) for s in steps}
+            validated, failures = self._validator.validate_plan_steps(
+                [s.to_dict() for s in steps], lookup, strict=self._strict_params
+            )
+            if failures:
+                return _infeasible(
+                    instruction,
+                    "Parameter validation failed:\n" + "\n".join(m for _, _, m in failures),
+                    ErrorCode.INVALID_PARAMETERS,
+                    capability_name=failures[0][1],
+                    failures=[m for _, _, m in failures],
                 )
-            steps = validated_steps
+            steps = [
+                ActionStep(
+                    capability_name=v["capability_name"],
+                    parameters=v["parameters"],
+                    rationale=v["rationale"],
+                )
+                for v in validated
+            ]
 
         return ActionPlan(
             steps=steps,
             original_instruction=instruction,
             feasible=feasible,
             reason=reason,
+            # The LLM itself judged the instruction infeasible
+            error_code=None if feasible else ErrorCode.LLM_DECLINED,
         )
 
     def _apply_auto_chaining(self, plan: ActionPlan, instruction: str) -> ActionPlan:
@@ -490,13 +522,8 @@ class GroundingEngine:
         not reordered, because that can change what the plan does).
         """
 
-        def infeasible(reason: str) -> ActionPlan:
-            return ActionPlan(
-                steps=[],
-                original_instruction=instruction,
-                feasible=False,
-                reason=reason,
-            )
+        def infeasible(reason: str, code: str, **details: Any) -> ActionPlan:
+            return _infeasible(instruction, reason, code, **details)
 
         # Inserted steps are always checked, even with validate_params=False:
         # their parameters come from the engine, not from the LLM.
@@ -514,8 +541,17 @@ class GroundingEngine:
                     chain = self._registry.resolve_chain(
                         step.capability_name, current_state=set(current_state)
                     )
+                except UnsatisfiablePreconditionError as e:
+                    return infeasible(
+                        str(e),
+                        ErrorCode.UNSATISFIED_PRECONDITION,
+                        precondition=e.precondition,
+                        required_by=e.required_by,
+                    )
+                except CircularDependencyError as e:
+                    return infeasible(str(e), ErrorCode.CIRCULAR_DEPENDENCY)
                 except (ValueError, RecursionError) as e:
-                    return infeasible(str(e))
+                    return infeasible(str(e), ErrorCode.INTERNAL_ERROR)
 
                 # Tokens the chain had to produce, in the order they were needed.
                 needed: list[str] = []
@@ -534,7 +570,8 @@ class GroundingEngine:
                         return infeasible(
                             f"Plan is out of order: '{step.capability_name}' "
                             f"(step {index + 1}) needs '{late_tokens[0]}', which the plan "
-                            f"only produces later, in '{later_name}' (step {later_index + 1})."
+                            f"only produces later, in '{later_name}' (step {later_index + 1}).",
+                            ErrorCode.OUT_OF_ORDER,
                         )
 
                 # Prepend the prerequisites (the goal itself is 'step').
@@ -543,14 +580,18 @@ class GroundingEngine:
                         parameters = validator.validate(prerequisite_cap, {})
                     except ParameterValidationError:
                         # With no input, the only possible failures are missing required params.
-                        missing = ", ".join(
-                            f"'{p.name}'" for p in prerequisite_cap.parameters if p.required
-                        )
+                        required = [p.name for p in prerequisite_cap.parameters if p.required]
+                        missing = ", ".join(f"'{name}'" for name in required)
                         return infeasible(
                             f"Auto-inserted prerequisite '{prerequisite_cap.name}' "
                             f"(needed by '{step.capability_name}') is missing required "
                             f"parameter(s): {missing}. Include '{prerequisite_cap.name}' "
-                            "with its parameters in the plan."
+                            "with its parameters in the plan.",
+                            ErrorCode.INVALID_PARAMETERS,
+                            capability_name=prerequisite_cap.name,
+                            failures=[
+                                f"{name}: required parameter is missing" for name in required
+                            ],
                         )
                     final_steps.append(
                         ActionStep(

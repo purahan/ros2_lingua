@@ -408,7 +408,7 @@ else:
     print("Not feasible:", plan.reason)
 ```
 
-> **`ground()` never raises by default.** It catches most errors internally and returns an infeasible `ActionPlan` with a descriptive `reason` string rather than raising. This keeps the grounding node stable under all conditions. Raise-on-error behaviour can be enabled if needed.
+> **`ground()` never raises.** It returns an infeasible `ActionPlan` with a `reason` and a machine-readable `error_code`, which keeps the grounding node stable whatever the LLM returns. Call `plan.raise_if_infeasible()` if you'd rather get an exception. See [Error Handling](#error-handling).
 
 ### `ActionPlan` fields
 
@@ -418,6 +418,8 @@ else:
 | `feasible` | `bool` | `False` if the instruction cannot be executed |
 | `reason` | `str` | Why it's infeasible (if applicable) |
 | `original_instruction` | `str` | The original input string |
+| `error_code` | `str \| None` | Why it's infeasible, as an `ErrorCode` value (`None` if feasible) |
+| `raise_if_infeasible()` | method | Raise the matching exception if the plan is infeasible |
 | `tag_filter` | `List[str] \| None` | The tag filter it was grounded with |
 | `plan_id` | `str` | Unique per `ground()` call (cache hits too); ignored when comparing plans |
 | `to_json()` | method | Serialize the plan to a JSON string |
@@ -758,35 +760,59 @@ class MyBackend:
 
 ## Error Handling
 
-16 specific exception types, all inheriting from `LinguaError`. Catch exactly what you care about.
+`GroundingEngine.ground()` never raises, so the grounding node stays up whatever the LLM returns. An infeasible plan says why in `reason` (text for people) and `error_code` (for code):
+
+| `error_code` | When |
+|---|---|
+| `no_capabilities` | Nothing is registered |
+| `llm_error` | The backend failed: timeout, auth, rate limit, unknown model |
+| `invalid_llm_response` | The reply wasn't valid plan JSON |
+| `llm_declined` | The LLM itself said the instruction isn't feasible |
+| `unknown_capability` | The LLM named a capability that isn't registered |
+| `invalid_parameters` | A parameter is the wrong type, missing, or outside its limits |
+| `unsatisfied_precondition` | No capability produces a state token the plan needs |
+| `circular_dependency` | The prerequisite chain loops, or is too deep |
+| `out_of_order` | The plan produces a token it needs only in a later step |
+| `internal_error` | Something unexpected went wrong |
+
+The values are constants on `ErrorCode`. ROS callers get the same code in `GroundInstruction.Response.error_code` and in the plan JSON.
+
+```python
+from ros2_lingua_core import ErrorCode
+
+plan = engine.ground("pick up the bottle")
+if plan.error_code == ErrorCode.LLM_ERROR:
+    print("LLM unavailable - check the backend:", plan.reason)
+elif not plan.feasible:
+    print("Can't do that:", plan.reason)
+```
+
+If you'd rather use exceptions, call `plan.raise_if_infeasible()`. It does nothing for a feasible plan, and otherwise raises the most specific error, with `.plan` and `.error_code` attached:
 
 ```python
 from ros2_lingua_core import (
     LinguaError,  # base: catch all ros2_lingua errors
-    LLMBackendError,  # any LLM connectivity problem
-    LLMAuthError,  # backend rejected credentials or permissions
-    LLMTimeoutError,  # LLM took too long
-    LLMRateLimitError,  # API rate limit hit
-    LLMModelNotFoundError,  # model doesn't exist on this backend
-    HallucinationError,  # LLM referenced an unknown capability
-    UnsatisfiablePreconditionError,  # backward chainer could not resolve deps
-    StepTimeoutError,  # dispatcher step timed out
-    StepFailedError,  # dispatcher step returned failure
+    LLMBackendError,  # llm_error (LLMTimeoutError, LLMAuthError, LLMRateLimitError, LLMModelNotFoundError)
+    HallucinationError,  # unknown_capability
+    ParameterValidationError,  # invalid_parameters
+    UnsatisfiablePreconditionError,  # unsatisfied_precondition (also a ValueError)
+    CircularDependencyError,  # circular_dependency (also a RecursionError)
+    InfeasibleError,  # any other code
 )
 
 try:
-    plan = engine.ground("pick up the bottle")
-except LLMModelNotFoundError as e:
-    print(f"Model not found: {e}. Try: ollama pull llama3.1")
-except LLMRateLimitError:
-    print("Rate limit hit - configure RetryConfig or switch backend")
+    engine.ground("pick up the bottle").raise_if_infeasible()
 except LLMBackendError as e:
     print(f"LLM connectivity issue: {e}")
+except HallucinationError as e:
+    print(f"The LLM made up '{e.capability_name}'")
 except LinguaError as e:
-    print(f"Unexpected ros2_lingua error: {e}")
+    print(f"Not feasible ({e.error_code}): {e}")
 ```
 
-> `GroundingEngine.ground()` catches most errors internally and returns an infeasible `ActionPlan` rather than raising, keeping the grounding node stable. Raise on error explicitly if needed.
+`CapabilityRegistry.resolve_chain()` raises `UnsatisfiablePreconditionError` and `CircularDependencyError` directly. They subclass `ValueError` and `RecursionError`, which it raised before, so existing `except` clauses keep working.
+
+Execution failures aren't exceptions: the dispatcher reports them on `/lingua/execution_status` and in the `/lingua/execute` result. `DispatchError`, `StepTimeoutError`, `StepFailedError` and `RecoveryExhaustedError` were never raised, are deprecated (importing them warns), and will be removed.
 
 ---
 

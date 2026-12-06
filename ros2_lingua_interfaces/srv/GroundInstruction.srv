@@ -17,3 +17,6 @@ string message
 string plan_id
 # True if the plan was sent to the dispatcher on lingua/current_plan
 bool dispatched
+# Why the plan is infeasible, as an ros2_lingua_core ErrorCode value (e.g.
+# "unknown_capability", "invalid_parameters"); empty when it is feasible
+string error_code

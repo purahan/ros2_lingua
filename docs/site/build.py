@@ -477,6 +477,72 @@ def build_hero_sets(sections: list[Section]) -> str:
     return "\n".join(windows)
 
 
+# Feature icons, picked by a word in the feature's bold title (first match wins).
+# A feature with no match gets the plain dot, so a new README feature never breaks the build.
+# Each value is the inside of a 24x24 SVG drawn with strokes (see .feature__icon in the template).
+FEATURE_ICONS = [
+    (
+        "multi-robot",
+        '<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/>',
+    ),
+    (
+        "advertis",
+        '<path d="M4 10v4a1 1 0 0 0 1 1h3l5 4V5L8 9H5a1 1 0 0 0-1 1z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',
+    ),
+    (
+        "chain",
+        '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7M8.3 7.2l7.4 3.6"/>',
+    ),
+    (
+        "halluc",
+        '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+    ),
+    ("tag", '<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="8" cy="8" r="1.5"/>'),
+    (
+        "parameter",
+        '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+    ),
+    (
+        "error",
+        '<path d="M8 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h3M16 4h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-3"/><path d="M12 8v5M12 16.5v.01"/>',
+    ),
+    ("recover", '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v4h4"/><path d="M12 8v4l3 2"/>'),
+    (
+        "approv",
+        '<circle cx="9" cy="8" r="4"/><path d="M2 20c0-3.3 3.1-6 7-6 1.5 0 2.9.4 4 1.1"/><path d="M15 18l2 2 4-4"/>',
+    ),
+    (
+        "retr",
+        '<path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12"/><path d="M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/>',
+    ),
+    ("c++", '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/>'),
+    (
+        "llm",
+        '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+    ),
+    (
+        "robot",
+        '<rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4M9.5 4h5"/><circle cx="9" cy="13.5" r="1.3"/><circle cx="15" cy="13.5" r="1.3"/><path d="M9.5 17h5M2 13v3M22 13v3"/>',
+    ),
+    ("ros-free", '<path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/>'),
+    (
+        "mock",
+        '<path d="M9 3h6M10 3v6l-5.5 9.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7.5 15h9"/>',
+    ),
+]
+DEFAULT_ICON = '<circle cx="12" cy="12" r="3"/>'
+
+
+def feature_icon(title: str) -> str:
+    key = plain(title).lower()
+    path = next((svg for word, svg in FEATURE_ICONS if word in key), DEFAULT_ICON)
+    return (
+        '<span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
+        f"{path}</svg></span>"
+    )
+
+
 def build_features(section: Section) -> str:
     lists = [b for b in section.blocks if b.kind == "list"]
     if not lists:
@@ -490,7 +556,10 @@ def build_features(section: Section) -> str:
         title, rest = m.group(1).rstrip(":"), m.group(2)
         title = title[0].upper() + title[1:]
         rest = rest[0].upper() + rest[1:] if rest else rest
-        cards.append(f'<li class="feature"><h3>{inline(title)}</h3><p>{inline(rest)}</p></li>')
+        cards.append(
+            f'<li class="feature">{feature_icon(title)}'
+            f"<h3>{inline(title)}</h3><p>{inline(rest)}</p></li>"
+        )
     return "\n".join(cards)
 
 

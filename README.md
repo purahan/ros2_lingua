@@ -224,7 +224,9 @@ Expected output:
 
 The CLI always shows the plan and asks before the robot moves. Pass `--yes` (or `-y`) to skip the question.
 
-Open **http://localhost:8080** in your browser to see the live mission control dashboard with capability visualization and plan animation.
+Open **http://localhost:8080** in your browser to see the live mission control dashboard: registered capabilities, the plan, and each step's real progress from `/lingua/execution_status`, including retries, replans, fallbacks, failures and cancellations. Plans started elsewhere, such as from the CLI, show up too.
+
+The dashboard takes two optional settings in its URL: `ns` for a robot namespace, and `rosbridge` when rosbridge isn't on the machine serving the page (the default is port 9090 on that machine). For example: `http://localhost:8080/?ns=robot_1&rosbridge=ws://192.168.1.20:9090`.
 
 To use a specific LLM backend with the demo, put the API key in the environment (it is never passed as a ROS parameter):
 ```bash
@@ -651,7 +653,7 @@ You can also choose per request, whatever the node's setting: `plan_only: true` 
 
 A plan that isn't run straight away carries no `state` snapshot, because it could be out of date by the time the plan is approved. The dispatcher then tracks only the changes the plan itself makes.
 
-The web dashboard has no approve button yet: with `auto_execute:=false`, instructions sent from it are planned but not run.
+The web dashboard has no approve button yet. With `auto_execute:=false`, instructions sent from it are planned and shown as "not executed", but not run. Plans run from the CLI still show their progress on it.
 
 ### Trust model
 

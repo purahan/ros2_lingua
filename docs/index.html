@@ -623,8 +623,11 @@ navigate = <span class="tk-fn">Capability</span>(
     ],
     <span class="tk-com"># Preconditions: must be true before this can run</span>
     preconditions=[<span class="tk-str">"robot_is_balanced"</span>],
-    <span class="tk-com"># Postconditions: become true after this runs</span>
-    postconditions=[<span class="tk-str">"robot_at_location"</span>],
+    <span class="tk-com"># Postconditions: become true after this runs; {location_name} is filled in</span>
+    <span class="tk-com"># from the step's parameters, e.g. "at(table)"</span>
+    postconditions=[<span class="tk-str">"robot_at_location"</span>, <span class="tk-str">"at({location_name})"</span>],
+    <span class="tk-com"># Delete conditions: become false after this runs; {*} matches any value</span>
+    delete_conditions=[<span class="tk-str">"at({*})"</span>],
     <span class="tk-com"># Tags: for filtering and categorization</span>
     tags=[Tags.LOCOMOTION, Tags.NAVIGATION],
 )</code></pre></div>
@@ -713,8 +716,32 @@ chain = registry.<span class="tk-fn">resolve_chain</span>(<span class="tk-str">"
 <span class="tk-com"># ['stabilize_robot', 'navigate', 'pick_up_object']</span></code></pre></div>
 <p><code>stabilize_robot</code> and <code>navigate</code> were inserted because <code>pick_up_object</code> needs <code>robot_at_location</code>, and <code>navigate</code> needs <code>robot_is_balanced</code>. A token nothing produces raises <code>UnsatisfiablePreconditionError</code>.</p>
 <p>When <code>auto_chain=True</code> (the default) is set on <code>GroundingEngine</code>, this happens transparently every time you call <code>engine.ground()</code>.</p>
-<p>Inserted steps have no parameters from the LLM, so their optional parameters get their defaults. <code>ground()</code> returns an infeasible plan instead of inserting a step in two cases:</p>
+<p>An inserted step gets the parameters bound from the token it produces (see <a href="#state-tokens-with-arguments">State tokens with arguments</a>), and defaults for the rest. <code>ground()</code> returns an infeasible plan instead of inserting a step in two cases:</p>
 <ul><li><strong>The inserted step has a required parameter.</strong> The reason names the step and the parameter. Only the LLM can supply the value, so the step has to be in its plan. This check runs even with <code>validate_params=False</code>.</li><li><strong>The LLM's plan runs the producer too late.</strong> For example, <code>[pick_up_object, navigate]</code> when <code>pick_up_object</code> needs <code>robot_at_location</code>. The engine doesn't reorder the plan, because moving a step can change what the plan does.</li></ul>
+<h3 id="state-tokens-with-arguments">State tokens with arguments<a class="anchor" href="#state-tokens-with-arguments" aria-label="Link to this section">#</a></h3>
+<p>A plain token like <code>robot_at_location</code> can't say <em>where</em>: once it's true, it satisfies "place it on the shelf" even when the robot is at the table. A precondition, postcondition or delete condition can instead refer to the capability's own parameters:</p>
+<div class="code"><div class="code__bar"><span class="code__lang">Python</span><button class="code__copy" type="button">Copy</button></div><pre tabindex="0"><code><span class="tk-kw">from</span> ros2_lingua_core <span class="tk-kw">import</span> Capability, CapabilityParameter, CapabilityRegistry
+
+where = <span class="tk-fn">CapabilityParameter</span>(<span class="tk-str">"location_name"</span>, <span class="tk-str">"string"</span>, <span class="tk-str">"Where"</span>, enum=[<span class="tk-str">"table"</span>, <span class="tk-str">"shelf"</span>])
+registry = <span class="tk-fn">CapabilityRegistry</span>()
+registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
+    name=<span class="tk-str">"navigate"</span>, description=<span class="tk-str">"Go somewhere"</span>, ros_action=<span class="tk-str">"robot/navigate"</span>,
+    parameters=[where],
+    postconditions=[<span class="tk-str">"at({location_name})"</span>],  <span class="tk-com"># navigate(table) makes at(table) true</span>
+    delete_conditions=[<span class="tk-str">"at({*})"</span>],           <span class="tk-com"># ...and every other at(...) false</span>
+))
+registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
+    name=<span class="tk-str">"place_object"</span>, description=<span class="tk-str">"Put the held object down"</span>, ros_action=<span class="tk-str">"robot/place"</span>,
+    parameters=[<span class="tk-fn">CapabilityParameter</span>(<span class="tk-str">"surface_name"</span>, <span class="tk-str">"string"</span>, <span class="tk-str">"Where to put it"</span>)],
+    preconditions=[<span class="tk-str">"at({surface_name})"</span>],    <span class="tk-com"># place_object(shelf) needs at(shelf)</span>
+))
+registry.<span class="tk-fn">set_state</span>(<span class="tk-str">"at(table)"</span>)
+
+steps = registry.<span class="tk-fn">resolve_steps</span>(<span class="tk-str">"place_object"</span>, parameters={<span class="tk-str">"surface_name"</span>: <span class="tk-str">"shelf"</span>})
+<span class="tk-fn">print</span>([(capability.name, parameters) <span class="tk-kw">for</span> capability, parameters <span class="tk-kw">in</span> steps])
+<span class="tk-com"># [('navigate', {'location_name': 'shelf'}), ('place_object', {'surface_name': 'shelf'})]</span></code></pre></div>
+<ul><li><strong>Filling in:</strong> a step's templates are filled in with its parameters, so the state stays a set of plain strings (<code>at(table)</code>).</li><li><strong>Binding:</strong> to produce a missing <code>at(shelf)</code>, the chainer matches it against producers' templates and inserts <code>navigate</code> with <code>location_name=&quot;shelf&quot;</code>. The bound value is validated like any other parameter, so an <code>enum</code> or limit can still make the plan infeasible.</li><li><strong>Delete conditions:</strong> these say what a step makes false. They're applied before its postconditions, so <code>navigate</code> clears <code>at({*})</code> and then sets the new location. The planner simulates this when it builds a plan, and the dispatcher applies it after each successful step. In <code>update_state</code>, a clear token containing <code>*</code> (like <code>at(*)</code>) clears every match, so avoid <code>*</code> in your own token names.</li><li><strong>Checked at registration:</strong> a template may only refer to the capability's parameters, and only to ones that always have a value (required, or with a default). <code>{*}</code> is allowed only in delete conditions.</li></ul>
+<p>Tokens without braces work exactly as before.</p>
 </section>
 <section class="doc" aria-labelledby="integrating-with-your-robot---python"><h2 id="integrating-with-your-robot---python">Integrating With Your Robot - Python<a class="anchor" href="#integrating-with-your-robot---python" aria-label="Link to this section">#</a></h2><p>Adding <code>ros2_lingua</code> to an existing Python node takes four incremental steps.</p>
 <h3 id="step-1-declare-capabilities">Step 1: Declare capabilities<a class="anchor" href="#step-1-declare-capabilities" aria-label="Link to this section">#</a></h3>
@@ -1061,6 +1088,7 @@ plan = <span class="tk-fn">GroundingEngine</span>(registry, <span class="tk-fn">
 │   │   ├── __init__.py             # Public API
 │   │   ├── schema.py               # Capability, CapabilityParameter, Tags
 │   │   ├── registry.py             # CapabilityRegistry + backward chain planner
+│   │   ├── tokens.py               # State tokens with arguments: at({location_name})
 │   │   ├── grounding.py            # GroundingEngine, ActionPlan, ActionStep
 │   │   ├── validator.py            # ParameterValidator: types, required fields, limits
 │   │   ├── recovery.py             # RecoveryPlanner, RecoveryConfig

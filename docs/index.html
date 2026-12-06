@@ -39,6 +39,7 @@
   --hover: rgb(255 255 255 / .05); --hover-line: rgb(255 255 255 / .3);
   --code-bg: #121212; --code-text: #d6d6d3; --diagram: #b9b9b6; --card-text: #c4c4c1; --card-hover: #181818;
   --glow: rgb(218 250 156 / .10); --dots: rgb(255 255 255 / .09);
+  --icon-bg: rgb(218 250 156 / .08); --icon-ink: #dafa9c; --icon-line: rgb(218 250 156 / .18);
   --tk-kw: #9cc8ff; --tk-str: #dafa9c; --tk-com: #7d7d7a; --tk-num: #ffbf8f; --tk-fn: #ffffff;
   --display: "Outfit", system-ui, sans-serif; --text-face: "Outfit", system-ui, sans-serif;
   --mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -50,20 +51,24 @@
 :root[data-theme="light"] {
   --bg: #fafaf8; --bg-alt: #f2f2ef; --surface: #ebebe7; --surface-2: #e3e3df;
   --ink: #0f0f0f; --text: #2e2e2b; --muted: #5f5f5b; --line: rgb(0 0 0 / .1); --line-2: rgb(0 0 0 / .18);
-  --link: #3a6600; --link-line: rgb(58 102 0 / .35); --focus: #3a6600; --accent-hover: #cdf27f;
+  --accent: #3a6600; --accent-ink: #ffffff; --accent-hover: #2d5000;
+  --link: #3a6600; --link-line: rgb(58 102 0 / .35); --focus: #3a6600;
   --hover: rgb(0 0 0 / .04); --hover-line: rgb(0 0 0 / .32);
   --code-bg: #f5f5f2; --code-text: #2e2e2b; --diagram: #4a4a46; --card-text: #3d3d3a; --card-hover: #ebebe7;
   --glow: rgb(150 200 60 / .16); --dots: rgb(0 0 0 / .07);
+  --icon-bg: rgb(58 102 0 / .08); --icon-ink: #3a6600; --icon-line: rgb(58 102 0 / .2);
   --tk-kw: #0b57b8; --tk-str: #3a6600; --tk-com: #6b6b67; --tk-num: #a34a06; --tk-fn: #0f0f0f;
   color-scheme: light;
 }
 @media (prefers-color-scheme: light) { :root:not([data-theme]) {
   --bg: #fafaf8; --bg-alt: #f2f2ef; --surface: #ebebe7; --surface-2: #e3e3df;
   --ink: #0f0f0f; --text: #2e2e2b; --muted: #5f5f5b; --line: rgb(0 0 0 / .1); --line-2: rgb(0 0 0 / .18);
-  --link: #3a6600; --link-line: rgb(58 102 0 / .35); --focus: #3a6600; --accent-hover: #cdf27f;
+  --accent: #3a6600; --accent-ink: #ffffff; --accent-hover: #2d5000;
+  --link: #3a6600; --link-line: rgb(58 102 0 / .35); --focus: #3a6600;
   --hover: rgb(0 0 0 / .04); --hover-line: rgb(0 0 0 / .32);
   --code-bg: #f5f5f2; --code-text: #2e2e2b; --diagram: #4a4a46; --card-text: #3d3d3a; --card-hover: #ebebe7;
   --glow: rgb(150 200 60 / .16); --dots: rgb(0 0 0 / .07);
+  --icon-bg: rgb(58 102 0 / .08); --icon-ink: #3a6600; --icon-line: rgb(58 102 0 / .2);
   --tk-kw: #0b57b8; --tk-str: #3a6600; --tk-com: #6b6b67; --tk-num: #a34a06; --tk-fn: #0f0f0f;
   color-scheme: light;
 } }
@@ -180,15 +185,15 @@ img { max-width: 100%; }
 /* ---------- features ---------- */
 .band { padding: 120px 0 96px; background: var(--bg-alt); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .band h2 { margin: 0 0 48px; font: 400 clamp(30px, 1.5vw + 20px, 44px)/1.1 var(--display); letter-spacing: -0.03em; color: var(--ink); max-width: 20ch; }
-.features { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
-.feature { background: var(--bg-alt); padding: 28px 28px 32px; transition: background-color 180ms var(--ease); }
-.feature:hover { background: var(--card-hover); }
-.feature h3 { margin: 0 0 8px; font: 500 18px/1.35 var(--display); color: var(--ink); letter-spacing: -0.01em; }
-.feature h3::before { content: ""; display: block; width: 16px; height: 2px; background: var(--accent); margin-bottom: 16px; }
+.features { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 48px 40px; }
+.feature { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 16px; align-content: start; }
+.feature__icon { grid-row: span 2; width: 44px; height: 44px; display: grid; place-items: center; border-radius: var(--r-lg); background: var(--icon-bg); color: var(--icon-ink); border: 1px solid var(--icon-line); }
+.feature__icon svg { width: 22px; height: 22px; }
+.feature h3 { margin: 0 0 6px; padding-top: 2px; font: 500 18px/1.35 var(--display); color: var(--ink); letter-spacing: -0.01em; }
 .feature p { margin: 0; font-size: 16px; line-height: 1.6; color: var(--card-text); }
 .feature code { font: 400 .88em var(--mono); color: var(--ink); }
 @media (max-width: 1023px) { .features { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 639px) { .band { padding: 80px 0 64px; } .band h2 { margin-bottom: 32px; } .features { grid-template-columns: 1fr; } .feature { padding: 24px 20px; } }
+@media (max-width: 639px) { .band { padding: 80px 0 64px; } .band h2 { margin-bottom: 32px; } .features { grid-template-columns: 1fr; gap: 32px; } }
 
 /* ---------- docs ---------- */
 .docs { padding: 96px 0 120px; }
@@ -392,21 +397,21 @@ NAVIGATE = <span class="tk-fn">Capability</span>(
     <div class="wrap">
       <h2 id="features-h">Key features</h2>
       <ul class="features">
-<li class="feature"><h3>Structured capability advertisement</h3><p>Any ROS 2 node can declare what it can do, what it needs, and what it produces, in a schema the LLM understands</p></li>
-<li class="feature"><h3>Automatic prerequisite chaining</h3><p>A backward-chaining planner resolves dependencies between capabilities automatically, so you never hardcode execution sequences</p></li>
-<li class="feature"><h3>Hallucination protection</h3><p>Every capability the LLM suggests is validated against the registered capability list before a single action is dispatched</p></li>
-<li class="feature"><h3>Tag-based filtering</h3><p>Annotate capabilities with standard tags (<code>Tags.LOCOMOTION</code>, <code>Tags.MANIPULATION</code>, etc.) and scope grounding to only relevant capability subsets</p></li>
-<li class="feature"><h3>Parameter limits</h3><p><code>minimum</code>, <code>maximum</code> and <code>enum</code> on parameters are shown to the LLM and enforced, so <code>speed=1e9</code> never reaches the robot</p></li>
-<li class="feature"><h3>Machine-readable errors</h3><p>Every infeasible plan carries an <code>ErrorCode</code> (<code>unknown_capability</code>, <code>invalid_parameters</code>, ...); call <code>raise_if_infeasible()</code> if you prefer exceptions</p></li>
-<li class="feature"><h3>Recovery</h3><p>Retry a failed step, replan from the robot's current state, or run a safe fallback, configured from the launch file</p></li>
-<li class="feature"><h3>Human approval</h3><p>With <code>auto_execute:=false</code>, plans are shown first and run only when approved</p></li>
-<li class="feature"><h3>Configurable retries</h3><p><code>RetryConfig</code> with exponential back-off for flaky LLM backends or rate-limited APIs</p></li>
-<li class="feature"><h3>Python and C++ support</h3><p>Python nodes use <code>LinguaMixin</code>; C++ controller nodes use the header-only <code>ros2_lingua_cpp</code> package, no compilation overhead</p></li>
-<li class="feature"><h3>Multi-robot namespace support</h3><p>Run multiple grounding + dispatcher stacks in the same ROS 2 graph, each scoped to its own robot namespace</p></li>
-<li class="feature"><h3>LLM-agnostic</h3><p>Works with OpenAI, Anthropic Claude, local Ollama models, or any custom backend you implement</p></li>
-<li class="feature"><h3>Robot-agnostic</h3><p>Works on any ROS 2 robot: mobile manipulators, wheeled AMRs, robotic arms, drones, AUVs, humanoids</p></li>
-<li class="feature"><h3>ROS-free core</h3><p>The schema, registry, and grounding engine have zero ROS 2 dependencies and can be unit tested independently (over 200 tests, run in a few seconds)</p></li>
-<li class="feature"><h3>Mock package included</h3><p><code>ros2_lingua_mock</code> ships full simulated nodes, a CLI tool, a web dashboard, and a one-command launch file so you can demo and develop without touching a real robot</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4a1 1 0 0 0 1 1h3l5 4V5L8 9H5a1 1 0 0 0-1 1z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg></span><h3>Structured capability advertisement</h3><p>Any ROS 2 node can declare what it can do, what it needs, and what it produces, in a schema the LLM understands</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7M8.3 7.2l7.4 3.6"/></svg></span><h3>Automatic prerequisite chaining</h3><p>A backward-chaining planner resolves dependencies between capabilities automatically, so you never hardcode execution sequences</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg></span><h3>Hallucination protection</h3><p>Every capability the LLM suggests is validated against the registered capability list before a single action is dispatched</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="8" cy="8" r="1.5"/></svg></span><h3>Tag-based filtering</h3><p>Annotate capabilities with standard tags (<code>Tags.LOCOMOTION</code>, <code>Tags.MANIPULATION</code>, etc.) and scope grounding to only relevant capability subsets</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></span><h3>Parameter limits</h3><p><code>minimum</code>, <code>maximum</code> and <code>enum</code> on parameters are shown to the LLM and enforced, so <code>speed=1e9</code> never reaches the robot</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h3M16 4h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-3"/><path d="M12 8v5M12 16.5v.01"/></svg></span><h3>Machine-readable errors</h3><p>Every infeasible plan carries an <code>ErrorCode</code> (<code>unknown_capability</code>, <code>invalid_parameters</code>, ...); call <code>raise_if_infeasible()</code> if you prefer exceptions</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v4h4"/><path d="M12 8v4l3 2"/></svg></span><h3>Recovery</h3><p>Retry a failed step, replan from the robot's current state, or run a safe fallback, configured from the launch file</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="4"/><path d="M2 20c0-3.3 3.1-6 7-6 1.5 0 2.9.4 4 1.1"/><path d="M15 18l2 2 4-4"/></svg></span><h3>Human approval</h3><p>With <code>auto_execute:=false</code>, plans are shown first and run only when approved</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12"/><path d="M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/></svg></span><h3>Configurable retries</h3><p><code>RetryConfig</code> with exponential back-off for flaky LLM backends or rate-limited APIs</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></svg></span><h3>Python and C++ support</h3><p>Python nodes use <code>LinguaMixin</code>; C++ controller nodes use the header-only <code>ros2_lingua_cpp</code> package, no compilation overhead</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg></span><h3>Multi-robot namespace support</h3><p>Run multiple grounding + dispatcher stacks in the same ROS 2 graph, each scoped to its own robot namespace</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></span><h3>LLM-agnostic</h3><p>Works with OpenAI, Anthropic Claude, local Ollama models, or any custom backend you implement</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4M9.5 4h5"/><circle cx="9" cy="13.5" r="1.3"/><circle cx="15" cy="13.5" r="1.3"/><path d="M9.5 17h5M2 13v3M22 13v3"/></svg></span><h3>Robot-agnostic</h3><p>Works on any ROS 2 robot: mobile manipulators, wheeled AMRs, robotic arms, drones, AUVs, humanoids</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></svg></span><h3>ROS-free core</h3><p>The schema, registry, and grounding engine have zero ROS 2 dependencies and can be unit tested independently (over 200 tests, run in a few seconds)</p></li>
+<li class="feature"><span class="feature__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6l-5.5 9.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7.5 15h9"/></svg></span><h3>Mock package included</h3><p><code>ros2_lingua_mock</code> ships full simulated nodes, a CLI tool, a web dashboard, and a one-command launch file so you can demo and develop without touching a real robot</p></li>
       </ul>
     </div>
   </section>
@@ -1240,20 +1245,25 @@ plan = <span class="tk-fn">GroundingEngine</span>(registry, <span class="tk-fn">
   document.addEventListener('visibilitychange', start);
   start();
 
-  // docs: mark the section being read
-  const links = new Map([...document.querySelectorAll('.toc a')].map((a) => [a.hash.slice(1), a]));
-  let current = null;
-  const spy = new IntersectionObserver((entries) => {
-    entries.forEach((en) => {
-      if (!en.isIntersecting) return;
-      const a = links.get(en.target.id);
-      if (!a || a === current) return;
-      if (current) current.removeAttribute('aria-current');
-      a.setAttribute('aria-current', 'true');
-      current = a;
-    });
-  }, { rootMargin: '-15% 0px -75% 0px' });
-  document.querySelectorAll('.doc > h2, #overview-h').forEach((h) => spy.observe(h.id === 'overview-h' ? document.getElementById('overview') : h));
+  // docs: mark the section being read (the last heading above 30% of the screen)
+  const tocLinks = [...document.querySelectorAll('.toc a')];
+  const targets = tocLinks.map((a) => document.getElementById(a.hash.slice(1)));
+  let current = null, ticking = false;
+  const mark = () => {
+    ticking = false;
+    const line = innerHeight * 0.3;
+    let k = -1;
+    targets.forEach((t, j) => { if (t && t.getBoundingClientRect().top <= line) k = j; });
+    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) k = targets.length - 1; // the page end: the last section
+    const a = k >= 0 ? tocLinks[k] : null;
+    if (a === current) return;
+    if (current) current.removeAttribute('aria-current');
+    if (a) a.setAttribute('aria-current', 'true');
+    current = a;
+  };
+  addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(mark); } }, { passive: true });
+  addEventListener('resize', mark);
+  mark();
 })();
 </script>
 </body>

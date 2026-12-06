@@ -39,6 +39,7 @@
   --hover: rgb(255 255 255 / .05); --hover-line: rgb(255 255 255 / .3);
   --code-bg: #121212; --code-text: #d6d6d3; --diagram: #b9b9b6; --card-text: #c4c4c1; --card-hover: #181818;
   --glow: rgb(218 250 156 / .10); --dots: rgb(255 255 255 / .09);
+  --icon-bg: rgb(218 250 156 / .08); --icon-ink: #dafa9c; --icon-line: rgb(218 250 156 / .18);
   --tk-kw: #9cc8ff; --tk-str: #dafa9c; --tk-com: #7d7d7a; --tk-num: #ffbf8f; --tk-fn: #ffffff;
   --display: "Outfit", system-ui, sans-serif; --text-face: "Outfit", system-ui, sans-serif;
   --mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -50,20 +51,24 @@
 :root[data-theme="light"] {
   --bg: #fafaf8; --bg-alt: #f2f2ef; --surface: #ebebe7; --surface-2: #e3e3df;
   --ink: #0f0f0f; --text: #2e2e2b; --muted: #5f5f5b; --line: rgb(0 0 0 / .1); --line-2: rgb(0 0 0 / .18);
-  --link: #3a6600; --link-line: rgb(58 102 0 / .35); --focus: #3a6600; --accent-hover: #cdf27f;
+  --accent: #3a6600; --accent-ink: #ffffff; --accent-hover: #2d5000;
+  --link: #3a6600; --link-line: rgb(58 102 0 / .35); --focus: #3a6600;
   --hover: rgb(0 0 0 / .04); --hover-line: rgb(0 0 0 / .32);
   --code-bg: #f5f5f2; --code-text: #2e2e2b; --diagram: #4a4a46; --card-text: #3d3d3a; --card-hover: #ebebe7;
   --glow: rgb(150 200 60 / .16); --dots: rgb(0 0 0 / .07);
+  --icon-bg: rgb(58 102 0 / .08); --icon-ink: #3a6600; --icon-line: rgb(58 102 0 / .2);
   --tk-kw: #0b57b8; --tk-str: #3a6600; --tk-com: #6b6b67; --tk-num: #a34a06; --tk-fn: #0f0f0f;
   color-scheme: light;
 }
 @media (prefers-color-scheme: light) { :root:not([data-theme]) {
   --bg: #fafaf8; --bg-alt: #f2f2ef; --surface: #ebebe7; --surface-2: #e3e3df;
   --ink: #0f0f0f; --text: #2e2e2b; --muted: #5f5f5b; --line: rgb(0 0 0 / .1); --line-2: rgb(0 0 0 / .18);
-  --link: #3a6600; --link-line: rgb(58 102 0 / .35); --focus: #3a6600; --accent-hover: #cdf27f;
+  --accent: #3a6600; --accent-ink: #ffffff; --accent-hover: #2d5000;
+  --link: #3a6600; --link-line: rgb(58 102 0 / .35); --focus: #3a6600;
   --hover: rgb(0 0 0 / .04); --hover-line: rgb(0 0 0 / .32);
   --code-bg: #f5f5f2; --code-text: #2e2e2b; --diagram: #4a4a46; --card-text: #3d3d3a; --card-hover: #ebebe7;
   --glow: rgb(150 200 60 / .16); --dots: rgb(0 0 0 / .07);
+  --icon-bg: rgb(58 102 0 / .08); --icon-ink: #3a6600; --icon-line: rgb(58 102 0 / .2);
   --tk-kw: #0b57b8; --tk-str: #3a6600; --tk-com: #6b6b67; --tk-num: #a34a06; --tk-fn: #0f0f0f;
   color-scheme: light;
 } }
@@ -180,15 +185,15 @@ img { max-width: 100%; }
 /* ---------- features ---------- */
 .band { padding: 120px 0 96px; background: var(--bg-alt); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .band h2 { margin: 0 0 48px; font: 400 clamp(30px, 1.5vw + 20px, 44px)/1.1 var(--display); letter-spacing: -0.03em; color: var(--ink); max-width: 20ch; }
-.features { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
-.feature { background: var(--bg-alt); padding: 28px 28px 32px; transition: background-color 180ms var(--ease); }
-.feature:hover { background: var(--card-hover); }
-.feature h3 { margin: 0 0 8px; font: 500 18px/1.35 var(--display); color: var(--ink); letter-spacing: -0.01em; }
-.feature h3::before { content: ""; display: block; width: 16px; height: 2px; background: var(--accent); margin-bottom: 16px; }
+.features { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 48px 40px; }
+.feature { display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: 16px; align-content: start; }
+.feature__icon { grid-row: span 2; width: 44px; height: 44px; display: grid; place-items: center; border-radius: var(--r-lg); background: var(--icon-bg); color: var(--icon-ink); border: 1px solid var(--icon-line); }
+.feature__icon svg { width: 22px; height: 22px; }
+.feature h3 { margin: 0 0 6px; padding-top: 2px; font: 500 18px/1.35 var(--display); color: var(--ink); letter-spacing: -0.01em; }
 .feature p { margin: 0; font-size: 16px; line-height: 1.6; color: var(--card-text); }
 .feature code { font: 400 .88em var(--mono); color: var(--ink); }
 @media (max-width: 1023px) { .features { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 639px) { .band { padding: 80px 0 64px; } .band h2 { margin-bottom: 32px; } .features { grid-template-columns: 1fr; } .feature { padding: 24px 20px; } }
+@media (max-width: 639px) { .band { padding: 80px 0 64px; } .band h2 { margin-bottom: 32px; } .features { grid-template-columns: 1fr; gap: 32px; } }
 
 /* ---------- docs ---------- */
 .docs { padding: 96px 0 120px; }
@@ -441,20 +446,25 @@ img { max-width: 100%; }
   document.addEventListener('visibilitychange', start);
   start();
 
-  // docs: mark the section being read
-  const links = new Map([...document.querySelectorAll('.toc a')].map((a) => [a.hash.slice(1), a]));
-  let current = null;
-  const spy = new IntersectionObserver((entries) => {
-    entries.forEach((en) => {
-      if (!en.isIntersecting) return;
-      const a = links.get(en.target.id);
-      if (!a || a === current) return;
-      if (current) current.removeAttribute('aria-current');
-      a.setAttribute('aria-current', 'true');
-      current = a;
-    });
-  }, { rootMargin: '-15% 0px -75% 0px' });
-  document.querySelectorAll('.doc > h2, #overview-h').forEach((h) => spy.observe(h.id === 'overview-h' ? document.getElementById('overview') : h));
+  // docs: mark the section being read (the last heading above 30% of the screen)
+  const tocLinks = [...document.querySelectorAll('.toc a')];
+  const targets = tocLinks.map((a) => document.getElementById(a.hash.slice(1)));
+  let current = null, ticking = false;
+  const mark = () => {
+    ticking = false;
+    const line = innerHeight * 0.3;
+    let k = -1;
+    targets.forEach((t, j) => { if (t && t.getBoundingClientRect().top <= line) k = j; });
+    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) k = targets.length - 1; // the page end: the last section
+    const a = k >= 0 ? tocLinks[k] : null;
+    if (a === current) return;
+    if (current) current.removeAttribute('aria-current');
+    if (a) a.setAttribute('aria-current', 'true');
+    current = a;
+  };
+  addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(mark); } }, { passive: true });
+  addEventListener('resize', mark);
+  mark();
 })();
 </script>
 </body>

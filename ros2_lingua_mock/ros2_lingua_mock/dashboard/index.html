@@ -473,6 +473,7 @@ function renderPlan() {
     <div class="mb-4">
       <div class="font-tech text-[12px] text-on-surface">"${esc(plan.instruction)}"</div>
       <div class="font-tech text-[9px] text-outline mt-1">plan ${esc(plan.planId.slice(0, 8))}</div>
+      ${plan.errorCode ? `<span class="inline-block font-tech text-[9px] mt-2 px-1.5 py-0.5 rounded border border-secondary-container/40 text-secondary-container">${esc(plan.errorCode)}</span>` : ''}
       ${plan.message ? `<div class="font-tech text-[11px] mt-2 ${plan.status === 'not_executed' ? 'text-on-surface-variant' : 'text-secondary-container'}">${esc(plan.message)}</div>` : ''}
     </div>`;
 

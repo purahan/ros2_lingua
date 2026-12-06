@@ -3,10 +3,16 @@ ros2_lingua_core.errors
 ------------------------
 Custom exception hierarchy for ros2_lingua.
 
-Using specific exception types instead of bare Exception means:
-- Callers can catch exactly what they care about
-- Error messages are consistent and informative
-- The grounding node can return meaningful error codes to clients
+Error model:
+- GroundingEngine.ground() never raises. An infeasible plan says why in
+  ActionPlan.reason (text) and ActionPlan.error_code (one of ErrorCode).
+- ActionPlan.raise_if_infeasible() turns an infeasible plan into the most
+  specific exception below, carrying .plan and .error_code.
+- CapabilityRegistry.resolve_chain() raises the planning errors. They also
+  subclass ValueError / RecursionError, which it raised before.
+- The dispatcher reports failures over ROS (ExecutionStatus), so nothing
+  raises the old dispatch errors: DispatchError, StepTimeoutError,
+  StepFailedError and RecoveryExhaustedError are deprecated.
 
 Hierarchy:
     LinguaError                     (base)
@@ -20,15 +26,54 @@ Hierarchy:
     │   ├── InfeasibleError         (instruction cannot be executed)
     │   └── ParameterValidationError (LLM returned bad parameter values)
     └── PlanningError               (backward chaining failed)
-        ├── UnsatisfiablePreconditionError
-        └── CircularDependencyError
+        ├── UnsatisfiablePreconditionError  (also a ValueError)
+        └── CircularDependencyError         (also a RecursionError)
 """
+
+import warnings
+from typing import Any
+
+
+class ErrorCode:
+    """Machine-readable reasons an ActionPlan is infeasible (ActionPlan.error_code)."""
+
+    NO_CAPABILITIES = "no_capabilities"  # nothing is registered
+    LLM_ERROR = "llm_error"  # the backend failed: timeout, auth, rate limit, model
+    INVALID_LLM_RESPONSE = "invalid_llm_response"  # the reply was not valid plan JSON
+    LLM_DECLINED = "llm_declined"  # the LLM said the instruction is not feasible
+    UNKNOWN_CAPABILITY = "unknown_capability"  # the LLM named an unregistered capability
+    INVALID_PARAMETERS = "invalid_parameters"  # wrong type, missing, or out of limits
+    UNSATISFIED_PRECONDITION = "unsatisfied_precondition"  # nothing produces a needed token
+    CIRCULAR_DEPENDENCY = "circular_dependency"  # the prerequisite chain loops or is too deep
+    OUT_OF_ORDER = "out_of_order"  # the plan produces a needed token too late
+    INTERNAL_ERROR = "internal_error"  # an unexpected exception
+
+    ALL = frozenset(
+        {
+            NO_CAPABILITIES,
+            LLM_ERROR,
+            INVALID_LLM_RESPONSE,
+            LLM_DECLINED,
+            UNKNOWN_CAPABILITY,
+            INVALID_PARAMETERS,
+            UNSATISFIED_PRECONDITION,
+            CIRCULAR_DEPENDENCY,
+            OUT_OF_ORDER,
+            INTERNAL_ERROR,
+        }
+    )
 
 
 class LinguaError(Exception):
-    """Base class for all ros2_lingua errors."""
+    """
+    Base class for all ros2_lingua errors.
 
-    pass
+    An error raised by ActionPlan.raise_if_infeasible() also carries the plan
+    (.plan) and its ErrorCode (.error_code); otherwise both are None.
+    """
+
+    plan: Any = None
+    error_code: str | None = None
 
 
 # --- LLM Backend Errors ---
@@ -128,8 +173,11 @@ class PlanningError(LinguaError):
     pass
 
 
-class UnsatisfiablePreconditionError(PlanningError):
-    """Raised when a precondition cannot be satisfied by any registered capability."""
+class UnsatisfiablePreconditionError(PlanningError, ValueError):
+    """
+    Raised when a precondition cannot be satisfied by any registered capability.
+    Also a ValueError, which CapabilityRegistry.resolve_chain() raised before.
+    """
 
     def __init__(self, precondition: str, required_by: str):
         self.precondition = precondition
@@ -141,22 +189,27 @@ class UnsatisfiablePreconditionError(PlanningError):
         )
 
 
-class CircularDependencyError(PlanningError):
-    """Raised when capability dependencies form a cycle."""
+class CircularDependencyError(PlanningError, RecursionError):
+    """
+    Raised when capability dependencies form a cycle, or the chain is deeper
+    than allowed. Also a RecursionError, which resolve_chain() raised before.
+    """
 
     pass
 
 
-# --- Dispatcher Errors ---
+# --- Dispatcher Errors (deprecated) ---
+# Nothing raises these: the dispatcher reports failures through ExecutionStatus.
+# They stay importable, with a DeprecationWarning, until they are removed.
 
 
-class DispatchError(LinguaError):
-    """Raised when a capability cannot be dispatched to the robot."""
+class _DeprecatedDispatchError(LinguaError):
+    """Deprecated: nothing raises this; see ExecutionStatus."""
 
     pass
 
 
-class StepTimeoutError(DispatchError):
+class _DeprecatedStepTimeoutError(_DeprecatedDispatchError):
     """Raised when a capability step does not complete within the timeout."""
 
     def __init__(self, capability_name: str, timeout_sec: float):
@@ -165,7 +218,7 @@ class StepTimeoutError(DispatchError):
         super().__init__(f"Step '{capability_name}' did not complete within {timeout_sec}s.")
 
 
-class StepFailedError(DispatchError):
+class _DeprecatedStepFailedError(_DeprecatedDispatchError):
     """Raised when a capability step returns a failure result."""
 
     def __init__(self, capability_name: str, reason: str = ""):
@@ -174,7 +227,7 @@ class StepFailedError(DispatchError):
         super().__init__(f"Step '{capability_name}' failed" + (f": {reason}" if reason else "."))
 
 
-class RecoveryExhaustedError(DispatchError):
+class _DeprecatedRecoveryExhaustedError(_DeprecatedDispatchError):
     """Raised when all recovery strategies have been exhausted for a failed step."""
 
     def __init__(self, capability_name: str, strategies_tried: list):
@@ -183,3 +236,26 @@ class RecoveryExhaustedError(DispatchError):
         super().__init__(
             f"Recovery exhausted for '{capability_name}'. Tried: {', '.join(strategies_tried)}"
         )
+
+
+_DEPRECATED = {
+    "DispatchError": _DeprecatedDispatchError,
+    "StepTimeoutError": _DeprecatedStepTimeoutError,
+    "StepFailedError": _DeprecatedStepFailedError,
+    "RecoveryExhaustedError": _DeprecatedRecoveryExhaustedError,
+}
+for _name, _cls in _DEPRECATED.items():
+    _cls.__name__ = _cls.__qualname__ = _name
+
+
+def __getattr__(name):
+    """Import the deprecated dispatch errors with a DeprecationWarning."""
+    if name in _DEPRECATED:
+        warnings.warn(
+            f"ros2_lingua_core.{name} is deprecated and will be removed: nothing raises it. "
+            "The dispatcher reports failures through ExecutionStatus.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return _DEPRECATED[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

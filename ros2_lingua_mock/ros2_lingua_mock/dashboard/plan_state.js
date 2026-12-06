@@ -49,6 +49,7 @@
       offset: 0, // step_index 0 of the current section is steps[offset]
       status: "waiting",
       message: "",
+      errorCode: "", // why it is infeasible (an ErrorCode value), if it is
     };
   }
 
@@ -79,6 +80,7 @@
     if (data.feasible === false) {
       plan.status = "infeasible";
       plan.message = data.reason || opts.message || "";
+      plan.errorCode = data.error_code || "";
     } else if (opts.notExecuted) {
       plan.status = "not_executed";
       plan.message = opts.message || "";

@@ -172,9 +172,12 @@ test("plans that were not run say why", () => {
   assert.equal(t.plan.status, "not_executed");
   assert.match(t.plan.message, /auto_execute is off/);
 
-  PlanState.loadPlan(t, { plan_id: "bad", feasible: false, reason: "No route", steps: [] });
+  PlanState.loadPlan(t, {
+    plan_id: "bad", feasible: false, reason: "No route", error_code: "unsatisfied_precondition", steps: [],
+  });
   assert.equal(t.plan.status, "infeasible");
   assert.equal(t.plan.message, "No route");
+  assert.equal(t.plan.errorCode, "unsatisfied_precondition");
 });
 
 test("a plan-only plan that is later run from the CLI comes alive", () => {

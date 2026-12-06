@@ -33,6 +33,7 @@ from std_msgs.msg import Empty, String
 from ros2_lingua_core import (
     Capability,
     CapabilityRegistry,
+    ErrorCode,
     GroundingEngine,
 )
 from ros2_lingua_core.backends import AnthropicBackend, OllamaBackend, OpenAIBackend
@@ -216,6 +217,7 @@ class GroundingNode(Node):
                 response.success = False
                 response.plan_json = plan.to_json()
                 response.message = plan.reason
+                response.error_code = plan.error_code or ""
                 self.get_logger().warn(f"Instruction not feasible: {plan.reason}")
                 return response
 
@@ -263,6 +265,7 @@ class GroundingNode(Node):
             response.success = False
             response.plan_json = "{}"
             response.message = str(e)
+            response.error_code = ErrorCode.INTERNAL_ERROR
 
         return response
 
@@ -291,12 +294,14 @@ class GroundingNode(Node):
                 response.success = False
                 response.plan_json = plan.to_json()
                 response.message = plan.reason
+                response.error_code = plan.error_code or ""
                 self.get_logger().warn(f"Replan not feasible: {plan.reason}")
         except Exception as e:
             self.get_logger().error(f"Replanning error: {e}")
             response.success = False
             response.plan_json = "{}"
             response.message = str(e)
+            response.error_code = ErrorCode.INTERNAL_ERROR
         return response
 
     def _executable_plan(self, plan) -> dict:

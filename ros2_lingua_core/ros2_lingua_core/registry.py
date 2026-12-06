@@ -13,6 +13,7 @@ It also handles:
 from collections.abc import Iterable
 from threading import RLock
 
+from .errors import CircularDependencyError, UnsatisfiablePreconditionError
 from .schema import Capability
 
 
@@ -199,8 +200,11 @@ class CapabilityRegistry:
             Ordered list of capabilities to execute (goal is last)
 
         Raises:
-            ValueError: If a precondition cannot be satisfied by any capability
-            RecursionError: If dependency depth exceeds max_depth
+            ValueError: If the goal capability is not registered
+            UnsatisfiablePreconditionError: If a precondition cannot be satisfied
+                by any capability (a ValueError subclass)
+            CircularDependencyError: If dependency depth exceeds max_depth
+                (a RecursionError subclass)
         """
         with self._lock:
             if current_state is None:
@@ -227,7 +231,7 @@ class CapabilityRegistry:
         capability and all its prerequisites have been resolved.
         """
         if depth > max_depth:
-            raise RecursionError(
+            raise CircularDependencyError(
                 f"Dependency chain exceeded max depth of {max_depth}. Possible circular dependency."
             )
 
@@ -238,10 +242,7 @@ class CapabilityRegistry:
             # Find a registered capability that produces this precondition
             producer = self._find_producer(precondition)
             if producer is None:
-                raise ValueError(
-                    f"Cannot satisfy precondition '{precondition}' required by "
-                    f"'{capability.name}'. No registered capability produces it."
-                )
+                raise UnsatisfiablePreconditionError(precondition, capability.name)
             # Recursively satisfy the producer's preconditions
             current_state = self._backward_chain(
                 producer, current_state, plan, depth + 1, max_depth

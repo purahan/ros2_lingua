@@ -131,7 +131,8 @@ class LinguaCLI(Node):
             if feasible:
                 print(f"\n❌  {result.message}\n")
             else:
-                print(f"\n❌  Not feasible: {result.message}\n")
+                code = f" ({result.error_code})" if result.error_code else ""
+                print(f"\n❌  Not feasible{code}: {result.message}\n")
             return
 
         try:

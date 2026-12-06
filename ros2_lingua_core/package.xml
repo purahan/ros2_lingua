@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>ros2_lingua_core</name>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <description>
     ROS-agnostic core of ros2_lingua: schema, registry, and grounding engine.
     No ROS 2 dependencies — independently testable.

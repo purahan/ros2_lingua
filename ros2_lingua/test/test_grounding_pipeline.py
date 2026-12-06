@@ -4,8 +4,10 @@ test/test_grounding_pipeline.py
 Integration tests for the ros2_lingua grounding pipeline.
 
 These tests spin up a real ROS 2 environment using launch_testing,
-start the GroundingNode with an ollama backend, and exercise the
-full service call pipeline end to end.
+start the GroundingNode with a mock backend that always replies with the
+same plan (MOCK_PLAN), and exercise the full service call pipeline end to
+end. The reply is fixed so the feasible path always runs: no assertion is
+skipped because a plan happened to be infeasible (issue #48).
 
 Run with:
     cd ~/ros2_lingua_ws
@@ -48,7 +50,8 @@ NAVIGATE_CAPABILITY = {
             "default": None,
         }
     ],
-    "preconditions": [],
+    # Not in the mock plan's state, so grounding must auto-insert stabilize_robot
+    "preconditions": ["robot_is_balanced"],
     "postconditions": ["robot_at_location"],
     "metadata": {},
     "tags": ["locomotion"],
@@ -107,6 +110,25 @@ STABILIZE_CAPABILITY = {
 }
 
 
+# The mock LLM's reply to every instruction. It leaves out stabilize_robot,
+# which navigate_to_location needs, so the backward chainer must add it.
+MOCK_PLAN = {
+    "feasible": True,
+    "reason": "",
+    "steps": [
+        {
+            "capability_name": "navigate_to_location",
+            "parameters": {"location_name": "table"},
+            "rationale": "go to the table",
+        },
+        {
+            "capability_name": "pick_up_object",
+            "parameters": {"object_name": "bottle"},
+            "rationale": "pick up the bottle",
+        },
+    ],
+}
+
 # ------------------------------------------------------------------
 # Launch description
 # ------------------------------------------------------------------
@@ -123,6 +145,7 @@ def generate_test_description():
                 "llm_backend": "mock",
                 "llm_model": "mock",
                 "auto_chain": True,
+                "mock_response": json.dumps(MOCK_PLAN),
             }
         ],
         output="screen",
@@ -191,6 +214,25 @@ class TestHelperNode(Node):
         rclpy.spin_until_future_complete(self, future, timeout_sec=timeout)
         return future.result()
 
+    def ground_and_receive(self, instruction: str, timeout=10.0):
+        """Ground an instruction; returns (response, the plan published for it)."""
+        result = self.ground(instruction)
+        assert result is not None, "ground call failed"
+        assert result.success, f"grounding failed: {result.message}"
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            for data in list(self._received_plans):
+                plan = json.loads(data)
+                if plan.get("plan_id") == result.plan_id:
+                    return result, plan
+            time.sleep(0.05)
+        raise AssertionError(f"plan {result.plan_id} was never published")
+
+    def current_state(self) -> set:
+        """The grounding node's symbolic state, from the snapshot in a published plan."""
+        _, plan = self.ground_and_receive("report the state")
+        return set(plan["state"])
+
 
 # ------------------------------------------------------------------
 # Tests
@@ -207,6 +249,11 @@ class TestGroundingPipeline(unittest.TestCase):
         cls.executor.add_node(cls.node)
         cls._spin_thread = threading.Thread(target=cls.executor.spin, daemon=True)
         cls._spin_thread.start()
+        assert cls.node.wait_for_services(timeout=15.0), "Grounding node services not available."
+        # Everything MOCK_PLAN uses, so grounding can succeed in any test
+        for cap in (NAVIGATE_CAPABILITY, PICK_CAPABILITY, SAY_CAPABILITY, STABILIZE_CAPABILITY):
+            result = cls.node.register_capability(cap)
+            assert result is not None and result.success, f"could not register {cap['name']}"
 
     @classmethod
     def tearDownClass(cls):
@@ -255,12 +302,11 @@ class TestGroundingPipeline(unittest.TestCase):
         self.assertFalse(result.success)
 
     def test_05_register_multiple_capabilities(self):
-        """Multiple capabilities can be registered in sequence."""
+        """Registering capabilities again updates them; each call succeeds."""
         for cap in [PICK_CAPABILITY, SAY_CAPABILITY, STABILIZE_CAPABILITY]:
             result = self.node.register_capability(cap)
             self.assertIsNotNone(result)
-            # Success OR already registered — both acceptable
-            # (previous tests may have registered same cap)
+            self.assertTrue(result.success, f"{cap['name']}: {result.message}")
 
     # ── State management ──────────────────────────────────────────
 
@@ -269,22 +315,29 @@ class TestGroundingPipeline(unittest.TestCase):
         result = self.node.update_state(set_tokens=["integration_test_token"])
         self.assertIsNotNone(result)
         self.assertTrue(result.success)
+        self.assertIn("integration_test_token", self.node.current_state())
 
     def test_07_clear_state_tokens(self):
         """State tokens can be cleared over the update_state service."""
         self.node.update_state(set_tokens=["token_to_clear"])
+        self.assertIn("token_to_clear", self.node.current_state())
         result = self.node.update_state(clear_tokens=["token_to_clear"])
         self.assertIsNotNone(result)
         self.assertTrue(result.success)
+        self.assertNotIn("token_to_clear", self.node.current_state())
 
     def test_08_update_state_both_set_and_clear(self):
-        """Set and clear can happen in the same call."""
+        """Set and clear can happen in the same call; other tokens are kept."""
+        self.node.update_state(set_tokens=["integration_test_token", "untouched_token"])
         result = self.node.update_state(
             set_tokens=["state_a", "state_b"],
             clear_tokens=["integration_test_token"],
         )
         self.assertIsNotNone(result)
         self.assertTrue(result.success)
+        state = self.node.current_state()
+        self.assertTrue({"state_a", "state_b", "untouched_token"} <= state, state)
+        self.assertNotIn("integration_test_token", state)
 
     # ── Ground service response structure ────────────────────────
 
@@ -308,74 +361,74 @@ class TestGroundingPipeline(unittest.TestCase):
         result = self.node.ground("another test instruction")
         self.assertIsNotNone(result)
         plan = json.loads(result.plan_json)
-        self.assertIn("feasible", plan)
-        self.assertIn("steps", plan)
-        self.assertIn("original_instruction", plan)
+        for field in ("plan_id", "feasible", "steps", "original_instruction"):
+            self.assertIn(field, plan)
+        self.assertEqual(plan["plan_id"], result.plan_id)
+        self.assertEqual(plan["original_instruction"], "another test instruction")
 
     # ── Grounding logic ───────────────────────────────────────────
 
-    def test_11_feasible_plan_steps_reference_registered_caps(self):
+    def test_11_plan_is_grounded_and_auto_chained(self):
         """
-        If a plan is feasible, all step capability names must be
-        registered capabilities (no hallucinations get through).
+        The LLM's plan is validated and the missing prerequisite is inserted:
+        navigate_to_location needs robot_is_balanced, so stabilize_robot comes first.
         """
-        self.node.register_capability(SAY_CAPABILITY)
-        result = self.node.ground("say hello to the team")
+        result = self.node.ground("go to the table and pick up the bottle")
         self.assertIsNotNone(result)
+        self.assertTrue(result.success, result.message)
 
-        if result.success:
-            plan = json.loads(result.plan_json)
-            if plan.get("feasible"):
-                registered = {
-                    "navigate_to_location",
-                    "pick_up_object",
-                    "say",
-                    "stabilize_robot",
-                    "bad_cap_no_interface",
-                }
-                for step in plan.get("steps", []):
-                    cap_name = step.get("capability_name", "")
-                    self.assertIn(
-                        cap_name,
-                        registered,
-                        f"Step references unregistered capability: {cap_name}",
-                    )
+        plan = json.loads(result.plan_json)
+        self.assertTrue(plan["feasible"])
+        steps = [(s["capability_name"], s["parameters"]) for s in plan["steps"]]
+        self.assertEqual(
+            steps,
+            [
+                ("stabilize_robot", {}),
+                ("navigate_to_location", {"location_name": "table"}),
+                ("pick_up_object", {"object_name": "bottle"}),
+            ],
+        )
+        self.assertIn("Auto-inserted", plan["steps"][0]["rationale"])
+        # Every step names a capability that is actually registered
+        registered = {
+            c["name"] for c in (NAVIGATE_CAPABILITY, PICK_CAPABILITY, STABILIZE_CAPABILITY)
+        }
+        self.assertTrue({name for name, _ in steps} <= registered)
 
     def test_12_infeasible_plan_has_reason(self):
         """
-        An infeasible plan always includes a non-empty reason string.
+        A plan that breaks a capability's constraints is infeasible, and says why.
+        "table" is not one of the allowed locations here.
         """
-        result = self.node.ground("xyzzy teleport to mars immediately")
-        self.assertIsNotNone(result)
-        plan = json.loads(result.plan_json)
+        restricted = json.loads(json.dumps(NAVIGATE_CAPABILITY))
+        restricted["parameters"][0]["enum"] = ["kitchen", "door"]
+        self.assertTrue(self.node.register_capability(restricted).success)
+        try:
+            result = self.node.ground("go to the table and pick up the bottle")
+        finally:
+            self.assertTrue(self.node.register_capability(NAVIGATE_CAPABILITY).success)
 
-        if not plan.get("feasible", True):
-            # reason field must exist and be a string
-            # (LLM may return empty string for some infeasible cases)
-            self.assertIsInstance(plan.get("reason", ""), str)
+        self.assertIsNotNone(result)
+        self.assertFalse(result.success)
+        plan = json.loads(result.plan_json)
+        self.assertFalse(plan["feasible"])
+        self.assertIn("location_name", plan["reason"])
+        self.assertIn("not one of", plan["reason"])
+        self.assertEqual(result.message, plan["reason"])
 
     def test_13_plan_published_on_success(self):
         """
-        A successful plan is published to /lingua/current_plan
-        so the dispatcher can pick it up.
+        A successful plan is published to /lingua/current_plan so the
+        dispatcher can pick it up, with a snapshot of the symbolic state (#35).
         """
-        self.node.register_capability(SAY_CAPABILITY)
-        self.assertIsNotNone(self.node.update_state(set_tokens=["plan_snapshot_token"]))
-        initial_count = len(self.node._received_plans)
+        self.assertTrue(self.node.update_state(set_tokens=["plan_snapshot_token"]).success)
 
-        result = self.node.ground("say welcome to ROScon")
-        self.assertIsNotNone(result)
+        result, published = self.node.ground_and_receive("go to the table")
 
-        if result.success:
-            time.sleep(0.5)
-            self.assertGreater(
-                len(self.node._received_plans),
-                initial_count,
-                "/lingua/current_plan must receive a message after successful grounding",
-            )
-            # The published plan carries a snapshot of the symbolic state (issue #35)
-            published = json.loads(self.node._received_plans[-1])
-            self.assertIn("plan_snapshot_token", published.get("state", []))
+        self.assertTrue(result.dispatched)
+        self.assertEqual(published["plan_id"], result.plan_id)
+        self.assertIn("plan_snapshot_token", published["state"])
+        self.assertEqual(published, json.loads(result.plan_json))
 
     def test_13b_tag_filter_reaches_the_plan(self):
         """

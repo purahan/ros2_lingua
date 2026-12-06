@@ -31,6 +31,20 @@ from std_msgs.msg import String
 
 from ros2_lingua_interfaces.srv import GroundInstruction
 
+# The mock LLM's reply: navigation only. The mock navigation node requires
+# robot_is_balanced, so grounding must put stabilize_robot first.
+MOCK_PLAN = {
+    "feasible": True,
+    "reason": "",
+    "steps": [
+        {
+            "capability_name": "navigate_to_location",
+            "parameters": {"location_name": "table"},
+            "rationale": "go to the table",
+        }
+    ],
+}
+
 # ------------------------------------------------------------------
 # Launch configuration
 # ------------------------------------------------------------------
@@ -47,6 +61,7 @@ def generate_test_description():
                 "llm_backend": "mock",
                 "llm_model": "mock",
                 "auto_chain": True,
+                "mock_response": json.dumps(MOCK_PLAN),
             }
         ],
         output="screen",
@@ -146,6 +161,14 @@ class CapabilitySubscriberNode(Node):
 
     def get_capabilities(self):
         return self._capabilities
+
+    def ground(self, instruction, timeout=15.0):
+        assert self._ground_client.wait_for_service(timeout_sec=timeout)
+        request = GroundInstruction.Request()
+        request.instruction = instruction
+        future = self._ground_client.call_async(request)
+        rclpy.spin_until_future_complete(self, future, timeout_sec=timeout)
+        return future.result()
 
 
 # ------------------------------------------------------------------
@@ -262,26 +285,20 @@ class TestMockNodes(unittest.TestCase):
 
     def test_11_chain_plan_structure(self):
         """
-        navigate_to_location requires robot_is_balanced.
-        stabilize_robot produces robot_is_balanced.
-        The backward chainer should insert stabilize_robot automatically.
-        This verifies the chain is resolvable from the registered caps.
+        navigate_to_location requires robot_is_balanced and stabilize_robot
+        produces it, so grounding the mock nodes' navigation inserts
+        stabilize_robot first (with the capabilities the mock nodes registered).
         """
-        caps = self.node.get_capabilities()
-        nav = caps.get("navigate_to_location", {})
-        stabilize = caps.get("stabilize_robot", {})
+        result = self.node.ground("go to the table")
+        self.assertIsNotNone(result, "ground call failed")
+        self.assertTrue(result.success, result.message)
 
-        # Verify the chain is satisfiable
-        nav_preconditions = set(nav.get("preconditions", []))
-        stabilize_postconditions = set(stabilize.get("postconditions", []))
-        unsatisfied = nav_preconditions - stabilize_postconditions
-
-        self.assertEqual(
-            unsatisfied,
-            set(),
-            f"navigate_to_location has preconditions that stabilize_robot "
-            f"does not satisfy: {unsatisfied}",
-        )
+        plan = json.loads(result.plan_json)
+        names = [step["capability_name"] for step in plan["steps"]]
+        self.assertEqual(names, ["stabilize_robot", "navigate_to_location"])
+        self.assertIn("Auto-inserted", plan["steps"][0]["rationale"])
+        # The mock navigation node's default speed was filled in
+        self.assertEqual(plan["steps"][1]["parameters"]["speed"], 0.5)
 
     def test_12_no_duplicate_capability_names(self):
         """Each capability name must be unique across all nodes."""

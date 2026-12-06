@@ -70,7 +70,7 @@ User: "go pick up the bottle from the table"
 
 Most LLM-to-robot integrations today are one-off scripts i.e. they hardcode topic names, assume a fixed sequence of actions, and break the moment anything changes. There is no standard way for a ROS 2 node to tell the world what it can do, and no safe mechanism to validate what an LLM suggests before it executes on real hardware.
 
-`ros2_lingua` solves this by introducing a **structured capability contract** between your nodes and the LLM. Nodes self-describe their abilities. The engine validates every suggested action before dispatch. Nothing runs on your robot that wasn't explicitly registered.
+`ros2_lingua` solves this by introducing a **structured capability contract** between your nodes and the LLM. Nodes self-describe their abilities. Before a plan is sent anywhere, the engine checks every step the LLM suggests: the capability must be registered, its parameters must have the right types and stay within their limits, and its preconditions must be met or met by steps the engine inserts. (What this does and doesn't protect against is in the [trust model](#trust-model).)
 
 ---
 
@@ -80,13 +80,16 @@ Most LLM-to-robot integrations today are one-off scripts i.e. they hardcode topi
 - **Automatic prerequisite chaining**: a backward-chaining planner resolves dependencies between capabilities automatically, so you never hardcode execution sequences
 - **Hallucination protection**: every capability the LLM suggests is validated against the registered capability list before a single action is dispatched
 - **Tag-based filtering**: annotate capabilities with standard tags (`Tags.LOCOMOTION`, `Tags.MANIPULATION`, etc.) and scope grounding to only relevant capability subsets
-- **Rich error handling**: 16 specific exception types, all inheriting from `LinguaError`, so you catch exactly what you care about
+- **Parameter limits**: `minimum`, `maximum` and `enum` on parameters are shown to the LLM and enforced, so `speed=1e9` never reaches the robot
+- **Machine-readable errors**: every infeasible plan carries an `ErrorCode` (`unknown_capability`, `invalid_parameters`, ...); call `raise_if_infeasible()` if you prefer exceptions
+- **Recovery**: retry a failed step, replan from the robot's current state, or run a safe fallback, configured from the launch file
+- **Human approval**: with `auto_execute:=false`, plans are shown first and run only when approved
 - **Configurable retries**: `RetryConfig` with exponential back-off for flaky LLM backends or rate-limited APIs
 - **Python and C++ support**: Python nodes use `LinguaMixin`; C++ controller nodes use the header-only `ros2_lingua_cpp` package, no compilation overhead
 - **Multi-robot namespace support**: run multiple grounding + dispatcher stacks in the same ROS 2 graph, each scoped to its own robot namespace
 - **LLM-agnostic**: works with OpenAI, Anthropic Claude, local Ollama models, or any custom backend you implement
 - **Robot-agnostic**: works on any ROS 2 robot: mobile manipulators, wheeled AMRs, robotic arms, drones, AUVs, humanoids
-- **ROS-free core**: the schema, registry, and grounding engine have zero ROS 2 dependencies and can be unit tested independently (80 tests, run in ~0.2 s)
+- **ROS-free core**: the schema, registry, and grounding engine have zero ROS 2 dependencies and can be unit tested independently (over 200 tests, run in a few seconds)
 - **Mock package included**: `ros2_lingua_mock` ships full simulated nodes, a CLI tool, a web dashboard, and a one-command launch file so you can demo and develop without touching a real robot
 
 ---
@@ -153,22 +156,18 @@ Most LLM-to-robot integrations today are one-off scripts i.e. they hardcode topi
 ## Installation
 
 ```bash
-# Create a ROS 2 workspace
+# Create a ROS 2 workspace and clone the repository into it
 mkdir -p ~/ros2_lingua_ws/src
 cd ~/ros2_lingua_ws/src
-
-# Clone the repository
 git clone https://github.com/purahan/ros2_lingua.git
 
-# Copy packages into the workspace
-cp -r ros2_lingua/ros2_lingua_core .
-cp -r ros2_lingua/ros2_lingua .
-cp -r ros2_lingua/ros2_lingua_interfaces .
-cp -r ros2_lingua/ros2_lingua_mock .
-cp -r ros2_lingua/ros2_lingua_cpp .       # C++ header-only bindings
-
-# Install rosbridge (needed for the web dashboard)
-sudo apt install ros-humble-rosbridge-suite
+# Install the ROS dependencies (nlohmann-json for the C++ package,
+# rosbridge for the web dashboard, test tools)
+cd ~/ros2_lingua_ws
+source /opt/ros/humble/setup.bash   # or jazzy
+sudo rosdep init                    # only the first time rosdep is used on this machine
+rosdep update
+rosdep install --from-paths src --ignore-src -y
 
 # Install an LLM backend (pick one or more)
 # Option A: Ollama (local, no API key, recommended)
@@ -182,11 +181,11 @@ pip install openai --break-system-packages
 pip install anthropic --break-system-packages
 
 # Build
-cd ~/ros2_lingua_ws
-source /opt/ros/humble/setup.bash
 colcon build
 source install/setup.bash
 ```
+
+colcon finds all five packages inside the cloned repository, so there's nothing to copy.
 
 ---
 
@@ -351,7 +350,7 @@ from ros2_lingua_core import CapabilityRegistry
 registry = CapabilityRegistry()
 
 # --- Registration ---
-registry.register(navigate)  # raises DuplicateCapabilityError if already registered
+registry.register(navigate)  # raises ValueError if it's malformed or already registered
 registry.update(navigate)  # register or silently overwrite
 registry.unregister("navigate_to_location")
 
@@ -431,17 +430,29 @@ else:
 The planner automatically resolves capability prerequisites without you hardcoding execution sequences. It works backward from the goal through the dependency graph.
 
 ```python
-# Given:
-#   stabilize_robot  → produces: ["robot_is_balanced"]
-#   navigate         → requires: ["robot_is_balanced"],  produces: ["robot_at_location"]
-#   pick_up_object   → requires: ["robot_at_location", "arm_is_free"]
+from ros2_lingua_core import Capability, CapabilityRegistry
 
-# Current robot state: {"arm_is_free"}  ← "robot_is_balanced" NOT yet true
+registry = CapabilityRegistry()
+registry.register(Capability(
+    name="stabilize_robot", description="Balance the robot", ros_action="robot/stabilize",
+    postconditions=["robot_is_balanced"],
+))
+registry.register(Capability(
+    name="navigate", description="Go somewhere", ros_action="robot/navigate",
+    preconditions=["robot_is_balanced"], postconditions=["robot_at_location"],
+))
+registry.register(Capability(
+    name="pick_up_object", description="Pick something up", ros_action="robot/pick",
+    preconditions=["robot_at_location", "arm_is_free"],
+))
 
+# The arm is free, but the robot isn't balanced yet
 chain = registry.resolve_chain("pick_up_object", current_state={"arm_is_free"})
-# → [stabilize_robot, navigate, pick_up_object]
-# stabilize_robot was auto-inserted because navigate required robot_is_balanced
+print([c.name for c in chain])
+# ['stabilize_robot', 'navigate', 'pick_up_object']
 ```
+
+`stabilize_robot` and `navigate` were inserted because `pick_up_object` needs `robot_at_location`, and `navigate` needs `robot_is_balanced`. A token nothing produces raises `UnsatisfiablePreconditionError`.
 
 When `auto_chain=True` (the default) is set on `GroundingEngine`, this happens transparently every time you call `engine.ground()`.
 
@@ -493,7 +504,23 @@ class MyNavigationNode(LinguaMixin, Node):
 
 Pick the first option that fits. Each one needs less work than the one after it.
 
-**Your nodes serve `LinguaAction` or `LinguaService`** (for example through `LinguaActionServer`): nothing to do. The shipped `dispatcher_node` routes each step to the capability's `ros_action` or `ros_service`.
+**Your nodes serve `LinguaAction` or `LinguaService`**: nothing to do. The shipped `dispatcher_node` routes each step to the capability's `ros_action` or `ros_service`. `LinguaActionServer` is the quickest way to serve it from a Python node: it serves `<node name>/lingua`, so that is the `ros_action` to declare.
+
+```python
+from rclpy.node import Node
+from ros2_lingua import LinguaActionServer
+
+
+class MyNavigationNode(LinguaActionServer, Node):
+    def __init__(self):
+        Node.__init__(self, "my_navigation_node")
+        LinguaActionServer.__init__(self, ["navigate_to_location"])  # serves my_navigation_node/lingua
+
+    async def execute_capability(self, capability_name, parameters, goal_handle):
+        # Run the capability; check goal_handle.is_cancel_requested while working.
+        # Return (success, message, state tokens to set, state tokens to clear).
+        return True, f"Arrived at {parameters['location_name']}", ["robot_at_location"], []
+```
 
 **Your robot already has typed actions or services** (Nav2, MoveIt, your own): map them in one Python file, then point the launch file at it. No custom node or entry point is needed.
 
@@ -592,52 +619,61 @@ In your `package.xml`:
 In your `CMakeLists.txt`:
 ```cmake
 find_package(ros2_lingua_cpp REQUIRED)
-ament_target_dependencies(my_node ros2_lingua_cpp ros2_lingua_interfaces)
+ament_target_dependencies(my_node rclcpp ros2_lingua_cpp)
 ```
+
+The header uses nlohmann-json, which `rosdep install` puts on the system include path.
 
 ### Step 2: Inherit `LinguaMixin` and register your capability
 
+`lingua::LinguaMixin<NodeT>` derives from your node type (`rclcpp::Node` by default) and passes its constructor arguments through to it.
+
 ```cpp
+#include <memory>
+
 #include "rclcpp/rclcpp.hpp"
 #include "ros2_lingua_cpp/lingua_mixin.hpp"
 
-class MyNavigationNode
-    : public rclcpp::Node,
-      public ros2_lingua_cpp::LinguaMixin
+class MyNavigationNode : public lingua::LinguaMixin<rclcpp::Node>
 {
 public:
-    MyNavigationNode()
-        : rclcpp::Node("my_navigation_node"),
-          LinguaMixin(this)                     // pass the node pointer
-    {
-        LinguaCapability cap;
-        cap.name           = "navigate_to_location";
-        cap.description    = "Drives the robot to a named location. Known: kitchen, office, dock.";
-        cap.ros_action     = "my_robot/navigate";
-        cap.preconditions  = {"robot_is_ready"};
-        cap.postconditions = {"robot_at_location"};
-        cap.tags           = {"locomotion"};
-        cap.parameters.push_back({
-            .name        = "location_name",
-            .type        = "string",
-            .description = "Destination name",
-            .required    = true,
-        });
+  MyNavigationNode()
+  : LinguaMixin("my_navigation_node")  // arguments go to rclcpp::Node
+  {
+    lingua::CapabilityParameter location;
+    location.name = "location_name";
+    location.type = "string";
+    location.description = "Destination name";
+    location.enum_values = {"kitchen", "office", "dock"};
 
-        register_lingua_capability(cap);        // fires the ROS 2 service call
-    }
+    lingua::Capability cap;
+    cap.name = "navigate_to_location";
+    cap.description = "Drives the robot to a named location.";
+    cap.ros_action = "my_robot/navigate";
+    cap.parameters.push_back(location);
+    cap.preconditions = {"robot_is_ready"};
+    cap.postconditions = {"robot_at_location"};
+    cap.tags = {lingua::Tags::LOCOMOTION};
+
+    register_capability(cap);  // waits for the grounding node (retries, then gives up)
+  }
+
+  void on_arrived()
+  {
+    update_state({"robot_at_location"}, {"robot_is_moving"});  // set, clear
+  }
 };
 
 int main(int argc, char ** argv)
 {
-    rclcpp::init(argc, argv);
-    rclcpp::spin(std::make_shared<MyNavigationNode>());
-    rclcpp::shutdown();
-    return 0;
+  rclcpp::init(argc, argv);
+  rclcpp::spin(std::make_shared<MyNavigationNode>());
+  rclcpp::shutdown();
+  return 0;
 }
 ```
 
-`LinguaMixin` calls `/lingua/register_capability` on construction and re-registers on reconnect. State updates flow back over `/lingua/update_state`, matching the Python API exactly. See `include/ros2_lingua_cpp/lingua_mixin.hpp` for the full `LinguaCapability` struct definition and all available methods.
+Called before the node spins (as in the constructor), `register_capability()` and `update_state()` wait for a reply. Once it's spinning they send asynchronously, so they're safe in callbacks. The mixin also re-registers its capabilities when a grounding node restarts and asks for them. The fields of `lingua::Capability` and `lingua::CapabilityParameter` are in `include/ros2_lingua_cpp/capability.hpp`.
 
 ---
 
@@ -682,31 +718,29 @@ Multiple robots can share a single ROS 2 graph. Each robot runs its own groundin
 
 ```bash
 # Robot 1
-ros2 launch ros2_lingua_mock demo.launch.py namespace:=robot_1
+ros2 launch ros2_lingua lingua.launch.py robot_namespace:=robot_1
 
 # Robot 2
-ros2 launch ros2_lingua_mock demo.launch.py namespace:=robot_2
+ros2 launch ros2_lingua lingua.launch.py robot_namespace:=robot_2
 ```
 
-Each namespace gets its own isolated set of services and topics:
+The argument is `robot_namespace` (the demo launch file takes it too). Launch files ignore arguments they don't declare, so a misspelt `namespace:=robot_1` starts everything in the root namespace without a warning.
+
+Each namespace gets its own isolated set of services, topics and actions:
 
 ```
-/robot_1/lingua/ground
-/robot_1/lingua/capabilities
-/robot_1/lingua/current_plan
-
-/robot_2/lingua/ground
-/robot_2/lingua/capabilities
-/robot_2/lingua/current_plan
+/robot_1/lingua/ground      /robot_2/lingua/ground
+/robot_1/lingua/execute     /robot_2/lingua/execute
+/robot_1/lingua/capabilities  ...
 ```
 
 Send instructions per-robot:
 ```bash
-ros2 run ros2_lingua_mock cli --namespace robot_1 "go to the table"
-ros2 run ros2_lingua_mock cli --namespace robot_2 "charge at dock"
+ros2 run ros2_lingua_mock cli ground --namespace robot_1 "go to the table"
+ros2 run ros2_lingua_mock cli ground --namespace robot_2 "charge at dock"
 ```
 
-Python and C++ nodes both honour the namespace automatically through the standard ROS 2 node namespace mechanism, no code changes needed in your node.
+For the dashboard, add `?ns=robot_1` to its URL. Python and C++ nodes honour the namespace through the standard ROS 2 node namespace mechanism, so your nodes need no code changes. The mock robot nodes publish their own status on absolute `/mock/...` topics, which two demo stacks share.
 
 ---
 
@@ -891,10 +925,15 @@ def make_recovery_planner(node, grounding):
 | `CapabilityRegistry` | class | core | Stores capabilities and robot state |
 | `GroundingEngine` | class | core | Translates instructions to plans |
 | `ActionPlan` | dataclass | core | Ordered, validated execution plan |
+| `ErrorCode` | class | core | Why a plan is infeasible (`ActionPlan.error_code`) |
+| `ParameterValidator` | class | core | Checks parameter types, required fields and limits |
 | `RetryConfig` | dataclass | core | Controls LLM retry behaviour |
+| `RecoveryPlanner` / `RecoveryConfig` | class / dataclass | core | Retry, replan and fallback after a failed step |
 | `LinguaError` | exception | core | Base class for all errors |
 | `LinguaMixin` | mixin | ros2_lingua | Self-registration for ROS 2 nodes |
-| `DispatcherNode` | Node | ros2_lingua | Executes plans, subclass for your robot |
+| `LinguaActionServer` | mixin | ros2_lingua | Serve the generic `LinguaAction` from a Python node |
+| `DispatchConfig` | class | ros2_lingua | Map capabilities to your existing typed actions and services |
+| `DispatcherNode` | Node | ros2_lingua | Executes plans; configure it with parameters, a `dispatch_config_module`, or a subclass |
 
 ---
 
@@ -909,17 +948,17 @@ cd ros2_lingua_core
 python3 -m pytest tests/test_core.py -v
 ```
 
-80 tests cover the capability schema, registry, tag filtering, backward chaining planner, grounding engine, error hierarchy, retry logic, and hallucination protection. They run in approximately 0.2 seconds.
+Over 200 tests cover the capability schema and parameter limits, the registry and tag filtering, backward chaining, the grounding engine and its error codes, retries, recovery and hallucination protection. They run in a few seconds.
 
-### Integration tests (ROS 2 + Ollama required)
+### ROS 2 tests (no LLM needed)
 
 ```bash
 cd ~/ros2_lingua_ws
-colcon test --packages-select ros2_lingua
+colcon test --packages-select ros2_lingua ros2_lingua_mock ros2_lingua_cpp
 colcon test-result --verbose
 ```
 
-16 integration tests exercise the full ROS 2 pipeline for grounding node, dispatcher node, state updates, and the mock robot stack.
+These use the mock LLM backend, so no Ollama or API key is needed. They cover the grounding and dispatcher nodes end to end (plan delivery, `lingua/execute`, recovery, state), the mock robot stack, the CLI, the dashboard's plan tracker (needs Node.js, skipped without it) and the C++ bindings.
 
 ---
 
@@ -932,16 +971,24 @@ cd examples/humanoid_demo
 PYTHONPATH=../../ros2_lingua_core python3 humanoid_demo.py
 ```
 
-Expected output:
+Expected output (the start of it; the demo uses a mock LLM, so no backend is needed):
 ```
 ✅ Registered 5 capabilities.
+
 🤖 Initial state: ['arm_is_free', 'object_in_view']
 
+------------------------------------------------------------
 📢 Instruction: "pick up the bottle from the table"
 ✅ Plan (3 steps):
-   1. stabilize_robot        [auto-chained]
-   2. navigate_to_location   { location_name: "table" }
-   3. pick_up_object         { object_name: "bottle", arm: "right" }
+   1. stabilize_robot [auto-chained]
+      params: {}
+      reason: Auto-inserted prerequisite for 'navigate_to_location'
+   2. navigate_to_location
+      params: {'location_name': 'table', 'speed': 0.5}
+      reason: Must navigate to the table before picking up the bottle
+   3. pick_up_object
+      params: {'object_name': 'bottle', 'arm': 'right'}
+      reason: Pick up the bottle with the right arm
 ```
 
 You can also use the grounding engine directly in a Python script (no ROS 2 process needed):
@@ -986,27 +1033,35 @@ ros2_lingua/
 │   │   ├── schema.py               # Capability, CapabilityParameter, Tags
 │   │   ├── registry.py             # CapabilityRegistry + backward chain planner
 │   │   ├── grounding.py            # GroundingEngine, ActionPlan, ActionStep
+│   │   ├── validator.py            # ParameterValidator: types, required fields, limits
+│   │   ├── recovery.py             # RecoveryPlanner, RecoveryConfig
 │   │   ├── backends.py             # OpenAI, Anthropic, Ollama, Mock, RetryConfig
-│   │   └── errors.py               # LinguaError hierarchy (11 specific types)
+│   │   └── errors.py               # ErrorCode and the LinguaError hierarchy
 │   ├── tests/
-│   │   └── test_core.py            # 80 unit tests, no ROS required (~0.2 s)
+│   │   └── test_core.py            # Unit tests, no ROS required
 │   ├── package.xml
 │   └── setup.py
 │
 ├── ros2_lingua/                    # ROS 2 interface layer (Python)
 │   ├── ros2_lingua/
-│   │   ├── grounding_node.py       # Exposes GroundingEngine as a ROS 2 service
-│   │   ├── dispatcher_node.py      # Executes ActionPlans over actions/services
+│   │   ├── grounding_node.py       # Exposes GroundingEngine as ROS 2 services
+│   │   ├── dispatcher_node.py      # Executes plans over actions/services
 │   │   ├── dispatch_config.py      # DispatchConfig: map capabilities to typed actions/services
 │   │   ├── remote_grounding.py     # Lets the dispatcher's recovery replan via lingua/replan
+│   │   ├── lingua_action_server.py # LinguaActionServer: serve LinguaAction from a node
 │   │   └── capability_mixin.py     # LinguaMixin for self-registering Python nodes
+│   ├── launch/
+│   │   └── lingua.launch.py        # Grounding node + dispatcher
+│   ├── test/                       # ROS 2 integration tests (launch_testing)
 │   ├── package.xml
 │   └── setup.py
 │
 ├── ros2_lingua_cpp/                # Header-only C++ bindings
 │   ├── include/
 │   │   └── ros2_lingua_cpp/
-│   │       └── lingua_mixin.hpp    # LinguaMixin + LinguaCapability for rclcpp nodes
+│   │       ├── capability.hpp      # lingua::Capability, lingua::CapabilityParameter, Tags
+│   │       └── lingua_mixin.hpp    # lingua::LinguaMixin for rclcpp nodes
+│   ├── test/                       # gtests
 │   ├── package.xml
 │   └── CMakeLists.txt
 │
@@ -1029,19 +1084,23 @@ ros2_lingua/
 │   │   ├── navigation_node.py      # Simulated locomotion node
 │   │   ├── manipulation_node.py    # Simulated arm / gripper node
 │   │   ├── speech_node.py          # Simulated TTS node
-│   │   ├── cli.py                  # CLI: ros2 run ros2_lingua_mock cli "instruction"
-│   │   └── dashboard_server.py     # HTTP server: live dashboard on port 8080
+│   │   ├── robot_monitor.py        # Terminal view of the mock robot
+│   │   ├── cli.py                  # CLI: ros2 run ros2_lingua_mock cli ground "instruction"
+│   │   ├── dashboard_server.py     # HTTP server: live dashboard on port 8080
+│   │   └── dashboard/              # The dashboard page and its plan tracker
 │   ├── launch/
 │   │   └── demo.launch.py          # Starts everything with one command
+│   ├── test/                       # CLI and dashboard tests
 │   ├── package.xml
 │   └── setup.py
 │
 ├── .github/
-│   └── workflows/                  # CI: lint (ruff) + unit + integration tests
+│   └── workflows/                  # CI: lint, unit tests, integration tests
 ├── docs/                           # Source for purahan.github.io/ros2_lingua/
 ├── examples/
-│   └── humanoid_demo/
-│       └── humanoid_demo.py        # Runnable demo, zero ROS 2 setup needed
+│   ├── humanoid_demo/
+│   │   └── humanoid_demo.py        # Runnable demo, zero ROS 2 setup needed
+│   └── integration_examples.py     # Integration patterns to copy and adapt (not runnable as-is)
 ├── ruff.toml                       # Python linting config
 ├── .gitignore
 ├── CONTRIBUTING.md
@@ -1073,7 +1132,7 @@ If you use `ros2_lingua` in your research or build on it, please cite:
 
 - [x] **Launch files**:  start the full system with one command
 - [x] **Mock robot nodes**: simulate a real robot for testing and demos
-- [x] **CLI tool**: `ros2 run ros2_lingua_mock cli "your instruction"`
+- [x] **CLI tool**: `ros2 run ros2_lingua_mock cli ground "your instruction"`
 - [x] **Capability tagging**: filter capabilities by category (locomotion, manipulation, etc.)
 - [x] **Web dashboard**: live visualization of capabilities, state, and execution plans
 - [x] **C++ bindings**: header-only `ros2_lingua_cpp` for capability registration from rclcpp nodes
@@ -1081,8 +1140,10 @@ If you use `ros2_lingua` in your research or build on it, please cite:
 - [x] **Integration tests**: full ROS 2 pipeline testing with `launch_testing`
 - [ ] **Voice input**: Whisper integration for spoken instructions
 - [ ] **Capability versioning**: track schema changes across robot software updates
-- [ ] **Parameter validation in the dispatcher**: reject malformed parameters before dispatch
+- [x] **Parameter validation**: types, required fields and `minimum`/`maximum`/`enum` limits, checked when a plan is grounded
 - [x] **Error recovery planner**: retry, replan and safe fallback on step failure, configurable from launch files
+- [x] **Plan-then-confirm**: review plans before the robot moves (`auto_execute:=false`)
+- [ ] **Re-check plans in the dispatcher**: validate plans that arrive from outside the grounding node too (#6)
 
 ---
 

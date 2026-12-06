@@ -25,6 +25,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from . import tokens
 from .errors import (
     CircularDependencyError,
     ErrorCode,
@@ -531,15 +532,30 @@ class GroundingEngine:
         current_state = self._registry.get_state()
         final_steps: list[ActionStep] = []
 
+        def step_tokens(capability, parameters: dict) -> tuple[list[str], list[str], list[str]]:
+            """Filled-in (preconditions, postconditions, delete_conditions)."""
+            values = CapabilityRegistry._values(capability, parameters)
+            pre = []
+            for template in capability.preconditions:
+                try:
+                    pre.append(tokens.instantiate(template, values))
+                except KeyError:
+                    continue  # no value: validation reports the parameter
+            post, deletes = CapabilityRegistry.effects(capability, parameters)
+            return pre, post, deletes
+
         for index, step in enumerate(plan.steps):
             cap = self._registry.get(step.capability_name)
             if cap is None:
                 continue
 
-            if any(p not in current_state for p in cap.preconditions):
+            preconditions, _, _ = step_tokens(cap, step.parameters)
+            if any(p not in current_state for p in preconditions):
                 try:
-                    chain = self._registry.resolve_chain(
-                        step.capability_name, current_state=set(current_state)
+                    chain = self._registry.resolve_steps(
+                        step.capability_name,
+                        parameters=step.parameters,
+                        current_state=set(current_state),
                     )
                 except UnsatisfiablePreconditionError as e:
                     return infeasible(
@@ -555,43 +571,59 @@ class GroundingEngine:
 
                 # Tokens the chain had to produce, in the order they were needed.
                 needed: list[str] = []
-                for chain_cap in chain:
-                    for token in chain_cap.preconditions:
+                for chain_cap, chain_params in chain:
+                    for token in step_tokens(chain_cap, chain_params)[0]:
                         if token not in current_state and token not in needed:
                             needed.append(token)
 
                 for later_index in range(index + 1, len(plan.steps)):
-                    later_name = plan.steps[later_index].capability_name
-                    later_cap = self._registry.get(later_name)
+                    later = plan.steps[later_index]
+                    later_cap = self._registry.get(later.capability_name)
                     if later_cap is None:
                         continue
-                    late_tokens = [t for t in needed if t in later_cap.postconditions]
+                    later_post = step_tokens(later_cap, later.parameters)[1]
+                    late_tokens = [t for t in needed if t in later_post]
                     if late_tokens:
                         return infeasible(
                             f"Plan is out of order: '{step.capability_name}' "
                             f"(step {index + 1}) needs '{late_tokens[0]}', which the plan "
-                            f"only produces later, in '{later_name}' (step {later_index + 1}).",
+                            f"only produces later, in '{later.capability_name}' "
+                            f"(step {later_index + 1}).",
                             ErrorCode.OUT_OF_ORDER,
                         )
 
                 # Prepend the prerequisites (the goal itself is 'step').
-                for prerequisite_cap in chain[:-1]:
+                for prerequisite_cap, bound in chain[:-1]:
                     try:
-                        parameters = validator.validate(prerequisite_cap, {})
-                    except ParameterValidationError:
-                        # With no input, the only possible failures are missing required params.
-                        required = [p.name for p in prerequisite_cap.parameters if p.required]
-                        missing = ", ".join(f"'{name}'" for name in required)
+                        parameters = validator.validate(prerequisite_cap, bound)
+                    except ParameterValidationError as e:
+                        required = [
+                            p.name
+                            for p in prerequisite_cap.parameters
+                            if p.required and p.name not in bound
+                        ]
+                        if required:
+                            # Only the LLM can supply these: the step must be in its plan
+                            missing = ", ".join(f"'{name}'" for name in required)
+                            return infeasible(
+                                f"Auto-inserted prerequisite '{prerequisite_cap.name}' "
+                                f"(needed by '{step.capability_name}') is missing required "
+                                f"parameter(s): {missing}. Include '{prerequisite_cap.name}' "
+                                "with its parameters in the plan.",
+                                ErrorCode.INVALID_PARAMETERS,
+                                capability_name=prerequisite_cap.name,
+                                failures=[
+                                    f"{name}: required parameter is missing" for name in required
+                                ],
+                            )
+                        # The values bound from a token break the producer's limits
                         return infeasible(
                             f"Auto-inserted prerequisite '{prerequisite_cap.name}' "
-                            f"(needed by '{step.capability_name}') is missing required "
-                            f"parameter(s): {missing}. Include '{prerequisite_cap.name}' "
-                            "with its parameters in the plan.",
+                            f"(needed by '{step.capability_name}') can't take the values "
+                            f"bound from its state token: {e}",
                             ErrorCode.INVALID_PARAMETERS,
                             capability_name=prerequisite_cap.name,
-                            failures=[
-                                f"{name}: required parameter is missing" for name in required
-                            ],
+                            failures=list(e.failures),
                         )
                     final_steps.append(
                         ActionStep(
@@ -600,10 +632,12 @@ class GroundingEngine:
                             rationale=f"Auto-inserted prerequisite for '{step.capability_name}'",
                         )
                     )
-                    current_state.update(prerequisite_cap.postconditions)
+                    _, post, deletes = step_tokens(prerequisite_cap, parameters)
+                    tokens.apply_changes(current_state, post, deletes)
 
             final_steps.append(step)
-            current_state.update(cap.postconditions)
+            _, post, deletes = step_tokens(cap, step.parameters)
+            tokens.apply_changes(current_state, post, deletes)
 
         plan.steps = final_steps
         return plan

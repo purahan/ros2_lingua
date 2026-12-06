@@ -96,6 +96,7 @@ class MockManipulationNode(LinguaMixin, LinguaActionServer, Node):
                 ],
                 preconditions=["robot_at_location", "object_in_view", "arm_is_free"],
                 postconditions=["object_in_hand"],
+                delete_conditions=["arm_is_free"],
                 metadata={"max_payload_kg": 1.5},
                 tags=["manipulation"],
             )
@@ -106,19 +107,23 @@ class MockManipulationNode(LinguaMixin, LinguaActionServer, Node):
                 name="place_object",
                 description=(
                     "Places the currently held object on a named surface. "
-                    "The robot must be holding something and be at the target location."
+                    "The robot must be holding something and be at that surface."
                 ),
                 ros_action=action_name,
                 parameters=[
                     CapabilityParameter(
                         name="surface_name",
                         type="string",
-                        description="Surface to place the object on, e.g. 'table', 'shelf', 'floor'",
+                        description="Surface to place the object on",
                         required=True,
+                        # Surfaces the robot can navigate to
+                        enum=["table", "shelf"],
                     ),
                 ],
-                preconditions=["object_in_hand", "robot_at_location"],
+                # at({surface_name}): the robot must be at that surface, not just somewhere
+                preconditions=["object_in_hand", "robot_at_location", "at({surface_name})"],
                 postconditions=["object_placed", "arm_is_free"],
+                delete_conditions=["object_in_hand"],
                 metadata={},
                 tags=["manipulation"],
             )

@@ -69,6 +69,7 @@ struct Capability {
   std::vector<CapabilityParameter> parameters;
 
   // --- State conditions (used for chaining) ---
+  // Entries may refer to parameters: "at({location_name})" becomes "at(kitchen)".
   std::vector<std::string> preconditions;
   std::vector<std::string> postconditions;
 
@@ -77,6 +78,10 @@ struct Capability {
 
   // --- Tags ---
   std::vector<std::string> tags;
+
+  // --- What it makes false (last, so aggregate initialisation is unchanged) ---
+  // "at({*})" clears every at(...) token.
+  std::vector<std::string> delete_conditions = {};
 
   /// Serialise to a JSON string identical to the Python Capability.to_json().
   std::string to_json() const {
@@ -102,6 +107,7 @@ struct Capability {
     j["metadata"] = meta_obj;
 
     j["tags"] = tags;
+    j["delete_conditions"] = delete_conditions;
 
     return j.dump(2);
   }

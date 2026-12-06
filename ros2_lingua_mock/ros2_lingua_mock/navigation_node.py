@@ -92,7 +92,10 @@ class MockNavigationNode(LinguaMixin, LinguaActionServer, Node):
                     ),
                 ],
                 preconditions=["robot_is_balanced"],
-                postconditions=["robot_at_location"],
+                # at(table) etc. lets place_object ask for the right location;
+                # leaving clears wherever the robot was
+                postconditions=["robot_at_location", "at({location_name})"],
+                delete_conditions=["at({*})"],
                 metadata={},
                 tags=["locomotion", "navigation"],
             )
@@ -105,7 +108,8 @@ class MockNavigationNode(LinguaMixin, LinguaActionServer, Node):
                 ros_action=f"{self.get_name()}/lingua",
                 parameters=[],
                 preconditions=["robot_is_balanced"],
-                postconditions=["robot_at_location"],
+                postconditions=["robot_at_location", "at(home)"],
+                delete_conditions=["at({*})"],
                 metadata={},
                 tags=["locomotion", "navigation"],
             )
@@ -116,7 +120,7 @@ class MockNavigationNode(LinguaMixin, LinguaActionServer, Node):
 
     def lingua_current_state(self):
         if self._arrived:
-            return ["robot_at_location"], []
+            return ["robot_at_location", f"at({self._current_location})"], []
         return [], []
 
     async def execute_capability(self, capability_name, parameters, goal_handle):
@@ -155,7 +159,12 @@ class MockNavigationNode(LinguaMixin, LinguaActionServer, Node):
         self._log(f"✅ Arrived at '{location}'.")
         self.get_logger().info(f"Navigation: arrived at '{location}'.")
 
-        return True, f"Arrived at '{location}'", ["robot_at_location"], []
+        return (
+            True,
+            f"Arrived at '{location}'",
+            ["robot_at_location", f"at({location})"],
+            ["at(*)"],  # no longer wherever it was before
+        )
 
     def _publish_location(self):
         msg = String()

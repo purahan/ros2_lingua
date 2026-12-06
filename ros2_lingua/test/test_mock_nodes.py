@@ -237,6 +237,15 @@ class TestMockNodes(unittest.TestCase):
         self.assertEqual((params["speed"]["minimum"], params["speed"]["maximum"]), (0.1, 1.0))
         self.assertIn("table", params["location_name"]["enum"])
 
+    def test_04c_location_tokens(self):
+        """Navigation says where the robot is; place_object needs to be there (#52)."""
+        caps = self.node.get_capabilities()
+        nav = caps["navigate_to_location"]
+        self.assertIn("at({location_name})", nav["postconditions"])
+        self.assertEqual(nav["delete_conditions"], ["at({*})"])
+        self.assertIn("at({surface_name})", caps["place_object"]["preconditions"])
+        self.assertIn("arm_is_free", caps["pick_up_object"]["delete_conditions"])
+
     def test_05_manipulation_capabilities(self):
         """Manipulation capabilities should have manipulation tags."""
         caps = self.node.get_capabilities()

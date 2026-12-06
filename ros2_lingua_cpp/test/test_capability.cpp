@@ -109,6 +109,30 @@ TEST(CapabilityTest, ParameterDefaultNull) {
   EXPECT_TRUE(j["default"].is_null());
 }
 
+TEST(CapabilityTest, StateTokenTemplatesAndDeleteConditions) {
+  lingua::Capability cap;
+  cap.name = "navigate_to_location";
+  cap.description = "Go somewhere";
+  cap.ros_action = "robot/navigate";
+  cap.postconditions = {"at({location_name})"};
+  cap.delete_conditions = {"at({*})"};
+
+  auto j = nlohmann::json::parse(cap.to_json());
+  EXPECT_EQ(j["postconditions"][0], "at({location_name})");
+  ASSERT_TRUE(j["delete_conditions"].is_array());
+  EXPECT_EQ(j["delete_conditions"][0], "at({*})");
+}
+
+TEST(CapabilityTest, DeleteConditionsDefaultToEmpty) {
+  lingua::Capability cap;
+  cap.name = "minimal";
+  cap.description = "A minimal capability";
+  cap.ros_action = "robot/minimal";
+  auto j = nlohmann::json::parse(cap.to_json());
+  ASSERT_TRUE(j["delete_conditions"].is_array());
+  EXPECT_TRUE(j["delete_conditions"].empty());
+}
+
 TEST(CapabilityTest, ServiceCapability) {
   lingua::Capability cap;
   cap.name = "say";

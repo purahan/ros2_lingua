@@ -12,7 +12,9 @@ It also handles:
 
 from collections.abc import Iterable
 from threading import RLock
+from typing import Any
 
+from . import tokens
 from .errors import CircularDependencyError, UnsatisfiablePreconditionError
 from .schema import Capability
 
@@ -155,10 +157,13 @@ class CapabilityRegistry:
         """
         Mark set_tokens true and clear_tokens false in one step, leaving
         every other token as it is. A token in both is cleared.
+
+        A clear token containing "*" is a pattern: "at(*)" clears every
+        at(...) token. Patterns are applied before set_tokens, so clearing
+        "at(*)" and setting "at(kitchen)" together leaves at(kitchen).
         """
         with self._lock:
-            self._state.update(set_tokens)
-            self._state.difference_update(clear_tokens)
+            tokens.apply_changes(self._state, set_tokens, clear_tokens)
 
     def get_state(self) -> set[str]:
         with self._lock:
@@ -178,11 +183,12 @@ class CapabilityRegistry:
         goal_capability_name: str,
         current_state: set[str] | None = None,
         max_depth: int = 10,
+        parameters: dict[str, Any] | None = None,
     ) -> list[Capability]:
         """
         Given a goal capability, return the ordered sequence of capabilities
         that need to execute to satisfy all preconditions, starting from
-        the current state.
+        the current state. resolve_steps() also returns each step's parameters.
 
         Uses a simple backward-chaining planner:
         - Start from the goal capability
@@ -195,6 +201,8 @@ class CapabilityRegistry:
             current_state: The symbolic states currently true. Defaults to
                            the registry's tracked state if not provided.
             max_depth: Prevents infinite recursion in circular dependencies
+            parameters: The goal's parameters, which fill in templated
+                        preconditions such as "at({location_name})"
 
         Returns:
             Ordered list of capabilities to execute (goal is last)
@@ -206,23 +214,79 @@ class CapabilityRegistry:
             CircularDependencyError: If dependency depth exceeds max_depth
                 (a RecursionError subclass)
         """
+        steps = self.resolve_steps(goal_capability_name, parameters, current_state, max_depth)
+        return [capability for capability, _ in steps]
+
+    def resolve_steps(
+        self,
+        goal_capability_name: str,
+        parameters: dict[str, Any] | None = None,
+        current_state: set[str] | None = None,
+        max_depth: int = 10,
+    ) -> list[tuple[Capability, dict[str, Any]]]:
+        """
+        Like resolve_chain(), but returns (capability, parameters) pairs.
+
+        An inserted producer gets the parameters bound by matching its
+        postcondition template to the token it must produce: to produce
+        "at(table)", a producer of "at({location_name})" gets
+        {"location_name": "table"}. Bound values are strings; the caller
+        validates them (types, limits, defaults, required parameters).
+
+        The goal keeps the parameters given. A precondition that refers to a
+        parameter with no value can't be filled in, so it is skipped here;
+        validating the step reports the missing parameter.
+
+        Effects are simulated in order: a step's delete_conditions are applied
+        (with {*} matching any value), then its postconditions.
+        """
         with self._lock:
-            if current_state is None:
-                current_state = self.get_state()
+            current_state = self.get_state() if current_state is None else set(current_state)
 
             goal = self.get(goal_capability_name)
             if goal is None:
                 raise ValueError(f"Capability '{goal_capability_name}' is not registered.")
 
-            plan: list[Capability] = []
-            self._backward_chain(goal, current_state, plan, depth=0, max_depth=max_depth)
+            plan: list[tuple[Capability, dict[str, Any]]] = []
+            self._backward_chain(
+                goal, dict(parameters or {}), current_state, plan, depth=0, max_depth=max_depth
+            )
             return plan
+
+    @staticmethod
+    def _values(capability: Capability, parameters: dict[str, Any]) -> dict[str, Any]:
+        """The values templates are filled in with: defaults, then the given parameters."""
+        values = {p.name: p.default for p in capability.parameters if p.default is not None}
+        values.update(parameters)
+        return values
+
+    @classmethod
+    def effects(
+        cls, capability: Capability, parameters: dict[str, Any]
+    ) -> tuple[list[str], list[str]]:
+        """
+        A step's filled-in (postconditions, delete_conditions). A template
+        that refers to a parameter with no value is left out.
+        """
+        values = cls._values(capability, parameters)
+
+        def fill(templates: list[str]) -> list[str]:
+            filled = []
+            for template in templates:
+                try:
+                    filled.append(tokens.instantiate(template, values))
+                except KeyError:
+                    continue
+            return filled
+
+        return fill(capability.postconditions), fill(capability.delete_conditions)
 
     def _backward_chain(
         self,
         capability: Capability,
+        parameters: dict[str, Any],
         current_state: set[str],
-        plan: list[Capability],
+        plan: list[tuple[Capability, dict[str, Any]]],
         depth: int,
         max_depth: int,
     ) -> set[str]:
@@ -235,35 +299,45 @@ class CapabilityRegistry:
                 f"Dependency chain exceeded max depth of {max_depth}. Possible circular dependency."
             )
 
-        # Find unsatisfied preconditions
-        unsatisfied = [p for p in capability.preconditions if p not in current_state]
-
-        for precondition in unsatisfied:
-            # Find a registered capability that produces this precondition
-            producer = self._find_producer(precondition)
-            if producer is None:
+        values = self._values(capability, parameters)
+        for template in capability.preconditions:
+            try:
+                precondition = tokens.instantiate(template, values)
+            except KeyError:
+                continue  # a parameter with no value: validation reports it
+            # Checked as we go: an earlier producer may already have made it true
+            if precondition in current_state:
+                continue
+            found = self._find_producer(precondition)
+            if found is None:
                 raise UnsatisfiablePreconditionError(precondition, capability.name)
+            producer, bindings = found
             # Recursively satisfy the producer's preconditions
             current_state = self._backward_chain(
-                producer, current_state, plan, depth + 1, max_depth
+                producer, bindings, current_state, plan, depth + 1, max_depth
             )
 
-        # All preconditions satisfied — add this capability to the plan
-        if capability not in plan:
-            plan.append(capability)
+        # All preconditions satisfied — add this step to the plan
+        step = (capability, dict(parameters))
+        if step not in plan:
+            plan.append(step)
 
-        # Apply postconditions to the state
-        for token in capability.postconditions:
-            current_state.add(token)
-
+        # Apply its effects to the state
+        set_tokens, clear_tokens = self.effects(capability, parameters)
+        tokens.apply_changes(current_state, set_tokens, clear_tokens)
         return current_state
 
-    def _find_producer(self, token: str) -> Capability | None:
-        """Find the first registered capability whose postconditions include token."""
+    def _find_producer(self, token: str) -> tuple[Capability, dict[str, str]] | None:
+        """
+        Find the first registered capability with a postcondition matching
+        token, and the parameter values that match binds ({} for a plain token).
+        """
         with self._lock:
             for cap in self._capabilities.values():
-                if token in cap.postconditions:
-                    return cap
+                for template in cap.postconditions:
+                    bindings = tokens.match(template, token)
+                    if bindings is not None:
+                        return cap, bindings
             return None
 
     # ------------------------------------------------------------------

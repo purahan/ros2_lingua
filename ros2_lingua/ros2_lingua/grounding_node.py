@@ -308,7 +308,8 @@ class GroundingNode(Node):
         """
         The plan as the dispatcher runs it: a snapshot of the symbolic state, so
         the dispatcher's view of it starts from the real state, and each step's
-        routing (ros_action, ros_service, postconditions) from the registry.
+        routing (ros_action, ros_service) and effects (postconditions and
+        delete_conditions, filled in with the step's parameters).
         """
         published = plan.to_dict()
         published["state"] = sorted(self._registry.get_state())
@@ -317,7 +318,10 @@ class GroundingNode(Node):
             if capability is not None:
                 step["ros_action"] = capability.ros_action
                 step["ros_service"] = capability.ros_service
-                step["postconditions"] = list(capability.postconditions)
+                # Filled in with this step's parameters: at({location_name}) -> at(table)
+                post, deletes = CapabilityRegistry.effects(capability, step["parameters"])
+                step["postconditions"] = post
+                step["delete_conditions"] = deletes
         return published
 
     def _handle_update_state(self, request, response):

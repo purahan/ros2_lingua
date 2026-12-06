@@ -30,10 +30,10 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from std_msgs.msg import String
 
-from ros2_lingua.dispatcher_node import DispatcherNode
+from ros2_lingua.dispatcher_node import CAPABILITIES_QOS, DispatcherNode
 from ros2_lingua.grounding_node import GroundingNode
 from ros2_lingua.lingua_action_server import LinguaActionServer
-from ros2_lingua_core import Capability
+from ros2_lingua_core import ActionPlan, ActionStep, Capability, CapabilityParameter
 from ros2_lingua_interfaces.action import ExecutePlan
 from ros2_lingua_interfaces.msg import ExecutionStatus
 from ros2_lingua_interfaces.srv import GroundInstruction, UpdateState
@@ -278,6 +278,57 @@ class TestExecutePlan(unittest.TestCase):
         self.assertEqual(len(result.plan_id), 32)
         self.assertTrue(all(f.plan_id == result.plan_id for f in goal.feedback))
 
+    def _updates_after(self, count, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while len(self.harness.state_updates) <= count:
+            self.assertLess(time.monotonic(), deadline, "no state update arrived")
+            time.sleep(0.02)
+        return self.harness.state_updates[count:]
+
+    def test_07_step_effects_reach_update_state(self):
+        """A step's filled-in postconditions and delete_conditions are pushed (#52)."""
+        step = dict(_step("ok_step"), postconditions=["at(table)"], delete_conditions=["at(*)"])
+        plan = dict(_plan("plan-effects"), steps=[step])
+        before = len(self.harness.state_updates)
+
+        status, _ = Goal(self.harness, plan).result()
+
+        self.assertEqual(status, GoalStatus.STATUS_SUCCEEDED)
+        self.assertIn({"set": ["at(table)"], "clear": ["at(*)"]}, self._updates_after(before))
+        self.assertEqual(self.dispatcher._plan_state, {"at(table)"})
+
+    def test_08_effects_filled_in_from_the_cache(self):
+        """A step without effects gets them from the broadcast capability's templates."""
+        capability = Capability(
+            name="ok_step",
+            description="Goes somewhere",
+            ros_action=ROBOT_ACTION,
+            parameters=[CapabilityParameter("where", "string", "Where")],
+            postconditions=["at({where})"],
+            delete_conditions=["at({*})"],
+        )
+        caps_pub = self.harness.create_publisher(String, "lingua/capabilities", CAPABILITIES_QOS)
+        caps_pub.publish(String(data=json.dumps([capability.to_dict()])))
+        deadline = time.monotonic() + 10.0
+        while "ok_step" not in self.dispatcher._capability_map:
+            self.assertLess(time.monotonic(), deadline, "capabilities never arrived")
+            time.sleep(0.05)
+
+        step = {
+            "capability_name": "ok_step",
+            "parameters": {"where": "door"},
+            "rationale": "",
+            "ros_action": ROBOT_ACTION,
+            "ros_service": None,
+        }
+        plan = dict(_plan("plan-cache-effects"), steps=[step])
+        before = len(self.harness.state_updates)
+
+        status, _ = Goal(self.harness, plan).result()
+
+        self.assertEqual(status, GoalStatus.STATUS_SUCCEEDED)
+        self.assertIn({"set": ["at(door)"], "clear": ["at(*)"]}, self._updates_after(before))
+
 
 MOCK_RESPONSE = json.dumps(
     {
@@ -388,6 +439,26 @@ class TestGroundResponse(unittest.TestCase):
 
     def test_03_each_call_gets_a_new_plan_id(self):
         self.assertNotEqual(self._ground().plan_id, self._ground().plan_id)
+
+    def test_05_plan_steps_carry_filled_in_effects(self):
+        """at({where}) goes out as at(dock), for the dispatcher to apply (#52)."""
+        self.node._registry.update(
+            Capability(
+                name="goto",
+                description="Go somewhere",
+                ros_action=ROBOT_ACTION,
+                parameters=[CapabilityParameter("where", "string", "Where")],
+                postconditions=["at({where})"],
+                delete_conditions=["at({*})"],
+            )
+        )
+        plan = ActionPlan(
+            steps=[ActionStep(capability_name="goto", parameters={"where": "dock"})],
+            original_instruction="go to the dock",
+        )
+        step = self.node._executable_plan(plan)["steps"][0]
+        self.assertEqual(step["postconditions"], ["at(dock)"])
+        self.assertEqual(step["delete_conditions"], ["at(*)"])
 
     def test_04_plan_only_is_returned_not_sent(self):
         """A plan-only request is never sent, even with a dispatcher listening (#38)."""

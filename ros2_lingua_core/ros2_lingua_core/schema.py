@@ -12,6 +12,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import tokens
+
 # ------------------------------------------------------------------
 # Standard capability tags
 # ------------------------------------------------------------------
@@ -133,6 +135,10 @@ class Capability:
 
     The preconditions and postconditions fields are what allow the
     grounding engine to chain capabilities together automatically.
+    They, and delete_conditions (what the capability makes false), may refer
+    to the capability's parameters: "at({location_name})" becomes
+    "at(kitchen)" for location_name="kitchen". In delete_conditions,
+    "at({*})" clears every at(...) token. See ros2_lingua_core.tokens.
 
     Example:
         Capability(
@@ -141,7 +147,8 @@ class Capability:
             ros_action="humanoid/navigate_to_pose",
             parameters=[...],
             preconditions=["robot_is_balanced"],
-            postconditions=["robot_at_location"]
+            postconditions=["at({location_name})"],
+            delete_conditions=["at({*})"],
         )
     """
 
@@ -173,6 +180,11 @@ class Capability:
     # e.g. tags=["locomotion", "outdoor"] or tags=[Tags.MANIPULATION]
     tags: list[str] = field(default_factory=list)
 
+    # --- What it makes false (after preconditions/postconditions so that
+    # positional construction keeps working) ---
+    # e.g. delete_conditions=["at({*})", "arm_is_free"]
+    delete_conditions: list[str] = field(default_factory=list)
+
     def validate(self) -> None:
         """Raises ValueError if the capability definition is malformed."""
         if not self.name:
@@ -189,6 +201,31 @@ class Capability:
             )
         for parameter in self.parameters:
             parameter.validate(self.name)
+        self._validate_conditions()
+
+    def _validate_conditions(self) -> None:
+        """Templates may only refer to parameters that always have a value."""
+        names = [p.name for p in self.parameters]
+        by_name = {p.name: p for p in self.parameters}
+        for field_name, allow_wildcard in (
+            ("preconditions", False),
+            ("postconditions", False),
+            ("delete_conditions", True),
+        ):
+            for template in getattr(self, field_name):
+                error = tokens.check_template(template, names, allow_wildcard)
+                if error:
+                    raise ValueError(
+                        f"Capability '{self.name}': {field_name} entry {template!r} {error}."
+                    )
+                for name in tokens.placeholders(template):
+                    parameter = by_name.get(name)
+                    if parameter and not parameter.required and parameter.default is None:
+                        raise ValueError(
+                            f"Capability '{self.name}': {field_name} entry {template!r} uses "
+                            f"'{name}', which is optional with no default, so it may have no "
+                            "value. Make it required or give it a default."
+                        )
 
     def to_dict(self) -> dict:
         return {
@@ -199,6 +236,7 @@ class Capability:
             "parameters": [p.to_dict() for p in self.parameters],
             "preconditions": self.preconditions,
             "postconditions": self.postconditions,
+            "delete_conditions": self.delete_conditions,
             "metadata": self.metadata,
             "tags": self.tags,
         }
@@ -218,6 +256,7 @@ class Capability:
             postconditions=data.get("postconditions", []),
             metadata=data.get("metadata", {}),
             tags=data.get("tags", []),
+            delete_conditions=data.get("delete_conditions", []),
         )
 
     @classmethod
@@ -244,6 +283,8 @@ class Capability:
             lines.append(f"  requires: {', '.join(self.preconditions)}")
         if self.postconditions:
             lines.append(f"  produces: {', '.join(self.postconditions)}")
+        if self.delete_conditions:
+            lines.append(f"  makes false: {', '.join(self.delete_conditions)}")
         if self.tags:
             lines.append(f"  tags: {', '.join(self.tags)}")
         return "\n".join(lines)

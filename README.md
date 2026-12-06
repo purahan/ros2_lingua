@@ -315,8 +315,11 @@ navigate = Capability(
     ],
     # Preconditions: must be true before this can run
     preconditions=["robot_is_balanced"],
-    # Postconditions: become true after this runs
-    postconditions=["robot_at_location"],
+    # Postconditions: become true after this runs; {location_name} is filled in
+    # from the step's parameters, e.g. "at(table)"
+    postconditions=["robot_at_location", "at({location_name})"],
+    # Delete conditions: become false after this runs; {*} matches any value
+    delete_conditions=["at({*})"],
     # Tags: for filtering and categorization
     tags=[Tags.LOCOMOTION, Tags.NAVIGATION],
 )
@@ -456,10 +459,44 @@ print([c.name for c in chain])
 
 When `auto_chain=True` (the default) is set on `GroundingEngine`, this happens transparently every time you call `engine.ground()`.
 
-Inserted steps have no parameters from the LLM, so their optional parameters get their defaults. `ground()` returns an infeasible plan instead of inserting a step in two cases:
+An inserted step gets the parameters bound from the token it produces (see [State tokens with arguments](#state-tokens-with-arguments)), and defaults for the rest. `ground()` returns an infeasible plan instead of inserting a step in two cases:
 
 - **The inserted step has a required parameter.** The reason names the step and the parameter. Only the LLM can supply the value, so the step has to be in its plan. This check runs even with `validate_params=False`.
 - **The LLM's plan runs the producer too late.** For example, `[pick_up_object, navigate]` when `pick_up_object` needs `robot_at_location`. The engine doesn't reorder the plan, because moving a step can change what the plan does.
+
+### State tokens with arguments
+
+A plain token like `robot_at_location` can't say *where*: once it's true, it satisfies "place it on the shelf" even when the robot is at the table. A precondition, postcondition or delete condition can instead refer to the capability's own parameters:
+
+```python
+from ros2_lingua_core import Capability, CapabilityParameter, CapabilityRegistry
+
+where = CapabilityParameter("location_name", "string", "Where", enum=["table", "shelf"])
+registry = CapabilityRegistry()
+registry.register(Capability(
+    name="navigate", description="Go somewhere", ros_action="robot/navigate",
+    parameters=[where],
+    postconditions=["at({location_name})"],  # navigate(table) makes at(table) true
+    delete_conditions=["at({*})"],           # ...and every other at(...) false
+))
+registry.register(Capability(
+    name="place_object", description="Put the held object down", ros_action="robot/place",
+    parameters=[CapabilityParameter("surface_name", "string", "Where to put it")],
+    preconditions=["at({surface_name})"],    # place_object(shelf) needs at(shelf)
+))
+registry.set_state("at(table)")
+
+steps = registry.resolve_steps("place_object", parameters={"surface_name": "shelf"})
+print([(capability.name, parameters) for capability, parameters in steps])
+# [('navigate', {'location_name': 'shelf'}), ('place_object', {'surface_name': 'shelf'})]
+```
+
+- **Filling in:** a step's templates are filled in with its parameters, so the state stays a set of plain strings (`at(table)`).
+- **Binding:** to produce a missing `at(shelf)`, the chainer matches it against producers' templates and inserts `navigate` with `location_name="shelf"`. The bound value is validated like any other parameter, so an `enum` or limit can still make the plan infeasible.
+- **Delete conditions:** these say what a step makes false. They're applied before its postconditions, so `navigate` clears `at({*})` and then sets the new location. The planner simulates this when it builds a plan, and the dispatcher applies it after each successful step. In `update_state`, a clear token containing `*` (like `at(*)`) clears every match, so avoid `*` in your own token names.
+- **Checked at registration:** a template may only refer to the capability's parameters, and only to ones that always have a value (required, or with a default). `{*}` is allowed only in delete conditions.
+
+Tokens without braces work exactly as before.
 
 ---
 
@@ -1032,6 +1069,7 @@ ros2_lingua/
 │   │   ├── __init__.py             # Public API
 │   │   ├── schema.py               # Capability, CapabilityParameter, Tags
 │   │   ├── registry.py             # CapabilityRegistry + backward chain planner
+│   │   ├── tokens.py               # State tokens with arguments: at({location_name})
 │   │   ├── grounding.py            # GroundingEngine, ActionPlan, ActionStep
 │   │   ├── validator.py            # ParameterValidator: types, required fields, limits
 │   │   ├── recovery.py             # RecoveryPlanner, RecoveryConfig

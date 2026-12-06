@@ -10,9 +10,12 @@ Plans arrive two ways:
 Either way the newest plan wins: it preempts the running one.
 
 Every plan has a plan_id (generated here if the plan has none), which is
-in each ExecutionStatus on lingua/execution_status. A step's ros_action,
-ros_service and postconditions come from the plan when it carries them,
-otherwise from the lingua/capabilities broadcast.
+in each ExecutionStatus on lingua/execution_status. A step's ros_action
+and ros_service come from the plan when it carries them, otherwise from the
+lingua/capabilities broadcast. After a step succeeds, its postconditions are
+set and its delete_conditions cleared: the plan carries them filled in with
+the step's parameters ("at(table)"); for steps without them they are filled
+in from the broadcast capability. A clear like "at(*)" matches any value.
 
 Three dispatch levels, checked in order:
 
@@ -66,7 +69,7 @@ from std_srvs.srv import Empty
 
 from ros2_lingua.dispatch_config import DispatchConfig
 from ros2_lingua.remote_grounding import RemoteGrounding
-from ros2_lingua_core import RecoveryConfig, RecoveryPlanner
+from ros2_lingua_core import Capability, CapabilityRegistry, RecoveryConfig, RecoveryPlanner, tokens
 from ros2_lingua_interfaces.action import ExecutePlan, LinguaAction
 from ros2_lingua_interfaces.msg import ExecutionStatus
 from ros2_lingua_interfaces.srv import LinguaService, Replan, UpdateState
@@ -561,16 +564,9 @@ class DispatcherNode(Node):
             route = {
                 "ros_action": step.get("ros_action"),
                 "ros_service": step.get("ros_service"),
-                "postconditions": step.get("postconditions", []),
             }
-            valid = (
-                isinstance(name, str)
-                and all(
-                    v is None or isinstance(v, str)
-                    for v in (route["ros_action"], route["ros_service"])
-                )
-                and isinstance(route["postconditions"], list)
-                and all(isinstance(t, str) for t in route["postconditions"])
+            valid = isinstance(name, str) and all(
+                v is None or isinstance(v, str) for v in (route["ros_action"], route["ros_service"])
             )
             if not valid:
                 self.get_logger().warn(
@@ -578,6 +574,36 @@ class DispatcherNode(Node):
                 )
                 continue
             self._plan_routes[name] = route
+
+    @staticmethod
+    def _step_effects(step: dict) -> tuple | None:
+        """
+        A plan step's own (postconditions, delete_conditions), filled in by
+        the GroundingNode; None if the step doesn't carry valid ones.
+        """
+        post = step.get("postconditions")
+        deletes = step.get("delete_conditions", [])
+        if not isinstance(post, list) or not isinstance(deletes, list):
+            return None
+        if not all(isinstance(t, str) for t in post + deletes):
+            return None
+        return list(post), list(deletes)
+
+    def _effects_from_cache(self, capability_name: str, parameters: dict) -> tuple:
+        """
+        A step's effects from the broadcast capability, for steps that don't
+        carry them (the safe fallback, replanned steps, hand-written plans).
+        Templates are filled in with the parameters and their defaults.
+        """
+        data = self._capability_map.get(capability_name)
+        if not data:
+            return [], []
+        try:
+            capability = Capability.from_dict(data)
+        except (KeyError, TypeError, ValueError) as e:
+            self.get_logger().warn(f"Cached capability '{capability_name}' is unreadable: {e}")
+            return [], []
+        return CapabilityRegistry.effects(capability, parameters)
 
     def _lookup_capability(self, capability_name: str) -> dict | None:
         """The running plan's routing for a capability, else the broadcast registry."""
@@ -636,7 +662,9 @@ class DispatcherNode(Node):
                 "STEP_STARTED", step=cap_name, instruction=instruction, step_index=i
             )
 
-            success, state_set, state_clear = self._execute_step(cap_name, params)
+            success, state_set, state_clear = self._execute_step(
+                cap_name, params, self._step_effects(step)
+            )
 
             # A cancelled step never counts, whatever it returned
             if self._cancel_event.is_set():
@@ -742,11 +770,24 @@ class DispatcherNode(Node):
         self.get_logger().info(f"Plan {plan_id} executed successfully.")
         return True, "Plan completed", -1
 
-    def _execute_step(self, capability_name: str, parameters: dict) -> tuple:
+    def _execute_step(
+        self, capability_name: str, parameters: dict, effects: tuple | None = None
+    ) -> tuple:
         """
         Route a single step to the appropriate dispatch level.
-        Returns (success: bool, state_set: list, state_clear: list).
+        Returns (success: bool, state_set: list, state_clear: list): on success,
+        the step's postconditions and delete_conditions (effects, or else
+        filled in from the capability cache).
         """
+        if effects is None:
+            effects = self._effects_from_cache(capability_name, parameters)
+        success, _, _ = self._dispatch_step(capability_name, parameters)
+        if not success:
+            return False, [], []
+        return True, list(effects[0]), list(effects[1])
+
+    def _dispatch_step(self, capability_name: str, parameters: dict) -> tuple:
+        """Run one step on the robot. Returns (success, state_set, state_clear)."""
         cap = self._lookup_capability(capability_name)
 
         # ── Level 2: DispatchConfig ──────────────────────────────────
@@ -763,19 +804,12 @@ class DispatcherNode(Node):
 
         ros_action = cap.get("ros_action")
         ros_service = cap.get("ros_service")
-        postconditions = cap.get("postconditions", [])
 
         if ros_action:
-            success = self._call_action(ros_action, capability_name, parameters)
-            if success:
-                return True, postconditions, []
-            return False, [], []
+            return self._call_action(ros_action, capability_name, parameters), [], []
 
         elif ros_service:
-            success = self._call_service(ros_service, capability_name, parameters)
-            if success:
-                return True, postconditions, []
-            return False, [], []
+            return self._call_service(ros_service, capability_name, parameters), [], []
 
         self.get_logger().error(f"Capability '{capability_name}' has no ros_action or ros_service.")
         return False, [], []
@@ -1022,9 +1056,7 @@ class DispatcherNode(Node):
         else:
             success = response.status == GoalStatus.STATUS_SUCCEEDED
 
-        cap = self._lookup_capability(mapping.capability_name) or {}
-        postconditions = cap.get("postconditions", []) if success else []
-        return success, postconditions, []
+        return success, [], []
 
     def _call_typed_service(self, mapping, parameters: dict) -> tuple:
         """Call a typed service via a DispatchConfig ServiceMapping."""
@@ -1055,9 +1087,7 @@ class DispatcherNode(Node):
         if mapping.result_checker:
             success = mapping.result_checker(result)
 
-        cap = self._lookup_capability(mapping.capability_name) or {}
-        postconditions = cap.get("postconditions", []) if success else []
-        return success, postconditions, []
+        return success, [], []
 
     # ------------------------------------------------------------------
     # Level 3 — Override these in subclasses
@@ -1118,10 +1148,12 @@ class DispatcherNode(Node):
     def _update_state(self, set_tokens: list, clear_tokens: list) -> None:
         """
         Record state token updates for the running plan and push them to the
-        GroundingNode. A token in both lists is cleared, as on the GroundingNode.
+        GroundingNode. A token in both lists is cleared, as on the GroundingNode,
+        and a clear like "at(*)" removes every match before tokens are set.
+        A pattern is kept in _plan_cleared as it is: the registry applies it
+        the same way when recovery sends the diff.
         """
-        self._plan_state.update(set_tokens)
-        self._plan_state.difference_update(clear_tokens)
+        tokens.apply_changes(self._plan_state, set_tokens, clear_tokens)
         self._plan_cleared.update(clear_tokens)
         self._plan_cleared.difference_update(set(set_tokens) - set(clear_tokens))
 

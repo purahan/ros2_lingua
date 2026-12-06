@@ -57,6 +57,12 @@ tailwind.config = {
   .step-done .step-num { background: rgba(0,230,118,0.08); border-color: rgba(0,230,118,0.35); color: #00e676; }
   .step-running .step-num { background: rgba(0,230,118,0.12); border-color: #00c853; color: #00e676; box-shadow: 0 0 12px rgba(0,230,118,0.35); }
   .step-pending .step-card { border-style: dashed; opacity: 0.45; }
+  .step-retrying .step-num { background: rgba(255,94,7,0.10); border-color: #ff5e07; color: #ff5e07; }
+  .step-failed .step-num { background: rgba(255,94,7,0.12); border-color: #ff5e07; color: #ff5e07; }
+  .step-failed .step-card { border-color: rgba(255,94,7,0.45); }
+  .step-cancelled .step-num { border-color: #8d90a2; color: #8d90a2; }
+  .step-skipped { opacity: 0.35; }
+  .step-skipped .step-card { border-style: dashed; }
   .cap-active { background: rgba(0,230,118,0.06); border-color: rgba(0,230,118,0.45); box-shadow: 0 0 15px rgba(0,230,118,0.08); }
   .cap-active .cap-left-bar { background: #00c853; }
   .log-exec { color: #00e676; text-shadow: 0 0 8px rgba(0,230,118,0.8); }
@@ -180,7 +186,10 @@ tailwind.config = {
     </div>
     <div class="flex items-center gap-1.5">
       <span class="material-symbols-outlined text-[11px]">route</span>
-      rosbridge: <span class="text-on-surface-variant ml-1">ws://localhost:9090</span>
+      rosbridge: <span class="text-on-surface-variant ml-1" id="sbRosbridge">—</span>
+    </div>
+    <div class="flex items-center gap-1.5">
+      namespace: <span class="text-on-surface-variant ml-1" id="sbNamespace">/</span>
     </div>
     <div class="flex items-center gap-1.5 border-l border-outline-variant/30 pl-4">
       instructions: <span class="text-on-surface ml-1" id="sbInstr">0</span>
@@ -192,12 +201,31 @@ tailwind.config = {
   <div class="text-outline-variant uppercase tracking-widest font-label-caps text-[9px]">ros2_lingua core v0.1.0</div>
 </footer>
 
+<script src="plan_state.js"></script>
 <script>
-const ROSBRIDGE_URL = 'ws://localhost:9090';
+// Settings from the query string, e.g. index.html?rosbridge=ws://robot:9090&ns=robot_1
+//   rosbridge: rosbridge websocket URL (default: port 9090 on the host serving this page)
+//   ns:        robot namespace for the /lingua/* topics and services (default: none)
+const QUERY = new URLSearchParams(location.search);
+const ROSBRIDGE_URL = QUERY.get('rosbridge') || `ws://${location.hostname || 'localhost'}:9090`;
+const NAMESPACE = (QUERY.get('ns') || '').replace(/^\/+|\/+$/g, '');
+const PREFIX = NAMESPACE ? '/' + NAMESPACE : '';
+const lingua = (name) => `${PREFIX}/lingua/${name}`;
+
 let ros = null, connected = false;
 let capabilities = {}, stateTokens = new Set();
-let currentPlan = null, logCount = 0, instrCount = 0, stepsCount = 0;
-let planStepStates = [];
+let instrCount = 0, stepsCount = 0, lastPlanId = null;
+const tracker = PlanState.createTracker();
+
+document.getElementById('sbRosbridge').textContent = ROSBRIDGE_URL;
+document.getElementById('sbNamespace').textContent = PREFIX || '/';
+
+// Text from robots, the LLM and other clients is never trusted as HTML
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
 
 // ── Clock ──────────────────────────────────────────────────────
 function updateClock() {
@@ -238,9 +266,10 @@ function subscribe(topic, type, cb) {
     ros.send(JSON.stringify({ op: 'subscribe', topic, type }));
 }
 
+let callCount = 0;
 function callService(service, type, args, cb) {
   if (!ros || ros.readyState !== 1) { addLog('Not connected', 'warn'); return; }
-  const id = 'svc_' + Date.now();
+  const id = 'svc_' + (++callCount);
   pendingCalls[id] = cb;
   ros.send(JSON.stringify({ op: 'call_service', id, service, type, args }));
 }
@@ -249,8 +278,9 @@ function onConnected() {
   connected = true;
   setConnStatus(true, 'connected');
   addLog('Connected to rosbridge at ' + ROSBRIDGE_URL, 'success');
-  subscribe('/lingua/capabilities', 'std_msgs/String', handleCapabilities);
-  subscribe('/lingua/current_plan',  'std_msgs/String', handlePlan);
+  subscribe(lingua('capabilities'),     'std_msgs/String', handleCapabilities);
+  subscribe(lingua('current_plan'),     'std_msgs/String', handlePlan);
+  subscribe(lingua('execution_status'), 'ros2_lingua_interfaces/msg/ExecutionStatus', handleStatus);
   subscribe('/mock/robot_log',       'std_msgs/String', handleRobotLog);
   subscribe('/mock/balance_status',  'std_msgs/Bool',   handleBalance);
   subscribe('/mock/current_location','std_msgs/String', handleLocation);
@@ -297,17 +327,16 @@ function renderCapabilities() {
     if (!groups[g]) groups[g] = [];
     groups[g].push(c);
   });
+  const planSteps = tracker.plan ? tracker.plan.steps : [];
   const activeCaps = new Set(
-    (currentPlan?.steps || []).filter(s => s._state === 'running').map(s => s.capability_name)
+    planSteps.filter(s => s.state === 'running' || s.state === 'retrying').map(s => s.name)
   );
-  const doneCaps = new Set(
-    (currentPlan?.steps || []).filter(s => s._state === 'done').map(s => s.capability_name)
-  );
+  const doneCaps = new Set(planSteps.filter(s => s.state === 'done').map(s => s.name));
 
   el.innerHTML = Object.entries(groups).map(([tag, gcaps]) => `
     <div>
       <div class="font-tech text-[10px] text-outline uppercase tracking-wider mb-2 flex items-center gap-2">
-        ${tag}
+        ${esc(tag)}
         <div class="flex-1 h-[1px] bg-outline-variant/30"></div>
       </div>
       <div class="space-y-2">
@@ -320,7 +349,7 @@ function renderCapabilities() {
             <div class="absolute left-0 top-0 bottom-0 w-[3px] rounded-l-lg cap-left-bar
               ${isActive ? 'bg-green-500/20' : 'bg-transparent'}"></div>
             <div class="font-tech text-[12px] text-on-surface font-bold mb-1 pl-1 flex items-center justify-between">
-              ${c.name}
+              ${esc(c.name)}
               ${isDone ? '<span class="material-symbols-outlined text-[13px] text-outline fill-icon">check_circle</span>' : ''}
               ${isActive ? `<span class="flex gap-0.5">
                 <span class="w-1 h-1 bg-green-500/20 rounded-full animate-pulse"></span>
@@ -329,11 +358,11 @@ function renderCapabilities() {
               </span>` : ''}
             </div>
             <p class="font-tech text-[11px] text-on-surface-variant leading-relaxed mb-2 pl-1">
-              ${c.description.length > 75 ? c.description.slice(0,75) + '…' : c.description}
+              ${esc((c.description || '').length > 75 ? c.description.slice(0,75) + '…' : c.description)}
             </p>
             <div class="flex flex-wrap gap-1.5 pl-1">
-              ${(c.tags||[]).map(t => `<span class="font-tech text-[9px] px-1.5 py-0.5 rounded-full border border-outline-variant/40 text-outline">${t}</span>`).join('')}
-              ${(c.preconditions||[]).map(p => `<span class="font-tech text-[9px] px-1.5 py-0.5 rounded-full border border-secondary-container/30 text-secondary-container bg-secondary-container/5">req: ${p}</span>`).join('')}
+              ${(c.tags||[]).map(t => `<span class="font-tech text-[9px] px-1.5 py-0.5 rounded-full border border-outline-variant/40 text-outline">${esc(t)}</span>`).join('')}
+              ${(c.preconditions||[]).map(p => `<span class="font-tech text-[9px] px-1.5 py-0.5 rounded-full border border-secondary-container/30 text-secondary-container bg-secondary-container/5">req: ${esc(p)}</span>`).join('')}
             </div>
           </div>`;
         }).join('')}
@@ -343,127 +372,123 @@ function renderCapabilities() {
 }
 
 // ── Plan rendering ─────────────────────────────────────────────
-function handlePlan(msg) {
-  try {
-    currentPlan = JSON.parse(msg.data);
-    currentPlan.steps.forEach(s => s._state = 'pending');
-    renderPlan(currentPlan);
+// What's shown comes from real messages only: plans from current_plan or the
+// ground response, and progress from execution_status (see plan_state.js).
+
+function countPlan() {
+  if (tracker.plan && tracker.plan.planId !== lastPlanId) {
+    lastPlanId = tracker.plan.planId;
     instrCount++;
     document.getElementById('sbInstr').textContent = instrCount;
-    animatePlan();
-  } catch(e) {}
+  }
 }
 
-function renderPlan(plan) {
-  const el = document.getElementById('planArea');
-  const badge = document.getElementById('planStatusBadge');
+function handlePlan(msg) {
+  let data;
+  try { data = JSON.parse(msg.data); } catch (e) { return; }
+  PlanState.loadPlan(tracker, data);
+  countPlan();
+  renderPlan();
+}
 
-  if (!plan || !plan.steps || plan.steps.length === 0) {
-    badge.className = 'hidden';
-    if (!plan.feasible) {
-      el.innerHTML = `
-        <div class="p-4">
-          <div class="font-tech text-[11px] text-secondary-container mb-2 uppercase tracking-wider">NOT FEASIBLE</div>
-          <div class="font-tech text-[12px] text-on-surface-variant">${plan.reason || 'Unknown reason'}</div>
-        </div>`;
-    }
-    return;
+function handleStatus(msg) {
+  const entry = PlanState.applyStatus(tracker, msg);
+  if (!entry) return; // another plan
+  if (msg.status === 'STEP_COMPLETE') {
+    stepsCount++;
+    document.getElementById('sbSteps').textContent = stepsCount;
   }
+  addLog(entry.text, entry.level);
+  countPlan();
+  renderPlan();
+}
 
-  badge.className = 'font-tech text-[10px] bg-green-500/20/20 text-green-400 border border-green-500/40/30 px-2 py-0.5 rounded-full flex items-center gap-1.5';
-  badge.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-green-500/20 animate-pulse"></span> EXECUTING';
+const BADGES = {
+  waiting:      ['WAITING',      'bg-surface-variant text-on-surface-variant border-outline-variant/30', false],
+  executing:    ['EXECUTING',    'bg-green-500/20 text-green-400 border-green-500/40', true],
+  complete:     ['COMPLETE',     'bg-surface-variant text-on-surface-variant border-outline-variant/30', false],
+  failed:       ['FAILED',       'bg-secondary-container/15 text-secondary-container border-secondary-container/40', false],
+  cancelled:    ['CANCELLED',    'bg-secondary-container/10 text-secondary-container border-secondary-container/30', false],
+  infeasible:   ['NOT FEASIBLE', 'bg-secondary-container/10 text-secondary-container border-secondary-container/30', false],
+  not_executed: ['NOT EXECUTED', 'bg-surface-variant text-on-surface-variant border-outline-variant/30', false],
+};
 
-  const steps = plan.steps;
-  el.innerHTML = `
-    <div class="relative">
-      <div class="absolute left-[15px] top-6 bottom-6 w-[2px] bg-outline-variant/20 rounded-full"></div>
-      <div class="space-y-5" id="planSteps">
-        ${steps.map((step, i) => {
-          const isAuto = step.rationale && step.rationale.includes('Auto-inserted');
-          const params = Object.entries(step.parameters || {})
-            .map(([k,v]) => `${k}: "${v}"`).join('  ');
-          return `
-          <div class="flex gap-3 items-start step-pending" id="step-${i}">
-            <div class="step-num w-8 h-8 rounded-full bg-surface border-2 border-outline-variant/40 flex items-center justify-center font-tech text-[11px] text-outline shrink-0 mt-0.5 transition-all duration-300 relative">
-              ${i+1}
-            </div>
-            <div class="flex-1 step-card bg-surface-container/30 border border-outline-variant/20 rounded-lg p-3.5 transition-all duration-300">
-              <div class="flex justify-between items-start mb-1">
-                <div class="font-tech text-[12px] text-on-surface font-bold flex items-center gap-2">
-                  ${step.capability_name}
-                  ${isAuto ? '<span class="font-tech text-[9px] bg-outline-variant/30 text-outline px-1.5 py-0.5 rounded-sm uppercase">Auto-Chained</span>' : ''}
-                </div>
-                <div class="step-timer hidden font-tech text-[9px] text-outline bg-surface-variant/50 px-1.5 py-0.5 rounded"></div>
-              </div>
-              ${step.rationale && !step.rationale.includes('Auto-inserted') ? `<p class="font-tech text-[10px] text-outline/60 mt-0.5 mb-2">${step.rationale}</p>` : ''}
-              ${params ? `<div class="font-tech text-[11px] text-green-400/70 bg-green-500/5 inline-block px-2 py-1 rounded mt-1 border border-green-500/10">${params}</div>` : ''}
-            </div>
-          </div>`;
-        }).join('')}
+const BOUNCING_DOTS = `<div class="flex gap-0.5">
+  <span class="w-1 h-1 bg-green-400 rounded-full animate-bounce"></span>
+  <span class="w-1 h-1 bg-green-400 rounded-full animate-bounce" style="animation-delay:0.1s"></span>
+  <span class="w-1 h-1 bg-green-400 rounded-full animate-bounce" style="animation-delay:0.2s"></span>
+</div>`;
+
+function stepIcon(step, number) {
+  const icon = (name) => `<span class="material-symbols-outlined fill-icon text-[14px]">${name}</span>`;
+  switch (step.state) {
+    case 'running':   return BOUNCING_DOTS;
+    case 'retrying':  return icon('replay');
+    case 'done':      return icon('check');
+    case 'failed':    return icon('close');
+    case 'cancelled': return icon('block');
+    case 'skipped':   return icon('remove');
+    default:          return String(number);
+  }
+}
+
+function renderStep(step, number) {
+  const params = Object.entries(step.params || {})
+    .map(([k, v]) => `${esc(k)}: ${esc(JSON.stringify(v))}`).join('  ');
+  const timing = step.elapsed !== null ? `${step.elapsed.toFixed(1)}s` : '';
+  const retries = step.retries ? `retry ${step.retries}` : '';
+  const chips = [retries, timing].filter(Boolean)
+    .map(t => `<span class="font-tech text-[9px] text-outline bg-surface-variant/50 px-1.5 py-0.5 rounded">${esc(t)}</span>`).join(' ');
+  const showRationale = step.rationale && !step.auto;
+  return `
+    <div class="flex gap-3 items-start step-${step.state}">
+      <div class="step-num w-8 h-8 rounded-full bg-surface border-2 border-outline-variant/40 flex items-center justify-center font-tech text-[11px] text-outline shrink-0 mt-0.5 transition-all duration-300">
+        ${stepIcon(step, number)}
+      </div>
+      <div class="flex-1 step-card bg-surface-container/30 border border-outline-variant/20 rounded-lg p-3.5 transition-all duration-300">
+        <div class="flex justify-between items-start mb-1 gap-2">
+          <div class="font-tech text-[12px] text-on-surface font-bold flex items-center gap-2 flex-wrap">
+            ${esc(step.name || '(unknown step)')}
+            ${step.auto ? '<span class="font-tech text-[9px] bg-outline-variant/30 text-outline px-1.5 py-0.5 rounded-sm uppercase">Auto-Chained</span>' : ''}
+          </div>
+          <div class="flex gap-1 shrink-0">${chips}</div>
+        </div>
+        ${showRationale ? `<p class="font-tech text-[10px] text-outline/60 mt-0.5 mb-2">${esc(step.rationale)}</p>` : ''}
+        ${params ? `<div class="font-tech text-[11px] text-green-400/70 bg-green-500/5 inline-block px-2 py-1 rounded mt-1 border border-green-500/10">${params}</div>` : ''}
       </div>
     </div>`;
-
-  renderCapabilities();
 }
 
-function animatePlan() {
-  if (!currentPlan || !currentPlan.steps) return;
-  const steps = currentPlan.steps;
-  let i = 0;
-  const timers = {};
+function renderPlan() {
+  const plan = tracker.plan;
+  const el = document.getElementById('planArea');
+  const badge = document.getElementById('planStatusBadge');
+  if (!plan) return;
 
-  function runStep() {
-    if (i >= steps.length) {
-      const badge = document.getElementById('planStatusBadge');
-      if (badge) {
-        badge.className = 'font-tech text-[10px] bg-surface-variant text-on-surface-variant border border-outline-variant/30 px-2 py-0.5 rounded-full';
-        badge.textContent = 'COMPLETE';
-      }
-      return;
-    }
+  const [label, colours, pulse] = BADGES[plan.status] || BADGES.waiting;
+  badge.className = `font-tech text-[10px] border px-2 py-0.5 rounded-full flex items-center gap-1.5 ${colours}`;
+  badge.innerHTML = (pulse ? '<span class="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse"></span> ' : '') + label;
 
-    // Complete previous
-    if (i > 0) {
-      const prev = document.getElementById('step-' + (i-1));
-      if (prev) {
-        const elapsed = ((Date.now() - timers[i-1]) / 1000).toFixed(1);
-        prev.className = prev.className.replace('step-running', 'step-done');
-        const numEl = prev.querySelector('.step-num');
-        if (numEl) numEl.innerHTML = '<span class="material-symbols-outlined fill-icon text-[14px]">check</span>';
-        const timer = prev.querySelector('.step-timer');
-        if (timer) { timer.textContent = elapsed + 's'; timer.classList.remove('hidden'); }
-        steps[i-1]._state = 'done';
-        stepsCount++;
-        document.getElementById('sbSteps').textContent = stepsCount;
-        addLog(`step ${i} complete: ${steps[i-1].capability_name}`, 'success');
-      }
-    }
+  const header = `
+    <div class="mb-4">
+      <div class="font-tech text-[12px] text-on-surface">"${esc(plan.instruction)}"</div>
+      <div class="font-tech text-[9px] text-outline mt-1">plan ${esc(plan.planId.slice(0, 8))}</div>
+      ${plan.message ? `<div class="font-tech text-[11px] mt-2 ${plan.status === 'not_executed' ? 'text-on-surface-variant' : 'text-secondary-container'}">${esc(plan.message)}</div>` : ''}
+    </div>`;
 
-    // Activate current
-    const cur = document.getElementById('step-' + i);
-    if (cur) {
-      timers[i] = Date.now();
-      cur.className = cur.className.replace('step-pending', 'step-running');
-      const numEl = cur.querySelector('.step-num');
-      if (numEl) {
-        numEl.innerHTML = `<div class="flex gap-0.5">
-          <span class="w-1 h-1 bg-green-500/20 rounded-full animate-bounce"></span>
-          <span class="w-1 h-1 bg-green-500/20 rounded-full animate-bounce" style="animation-delay:0.1s"></span>
-          <span class="w-1 h-1 bg-green-500/20 rounded-full animate-bounce" style="animation-delay:0.2s"></span>
-        </div>`;
-      }
-      const card = cur.querySelector('.step-card');
-      if (card) card.className = card.className.replace('bg-surface-container/30 border-outline-variant/20', 'bg-green-500/20/5 border-green-500/40/40 shadow-[0_4px_20px_rgba(0,230,118,0.04)]');
-      steps[i]._state = 'running';
-      addLog(`[exec] step ${i+1}: ${steps[i].capability_name} initiating...`, 'exec');
-    }
+  const sections = plan.sections.map((section, i) => {
+    const end = i + 1 < plan.sections.length ? plan.sections[i + 1].start : plan.steps.length;
+    const steps = plan.steps.slice(section.start, end);
+    const divider = section.label ? `
+      <div class="font-tech text-[10px] text-outline uppercase tracking-wider flex items-center gap-2">
+        ${esc(section.label)}<div class="flex-1 h-[1px] bg-outline-variant/30"></div>
+      </div>` : '';
+    return divider + steps.map((step, j) => renderStep(step, j + 1)).join('');
+  }).join('');
 
-    renderCapabilities();
-    i++;
-    setTimeout(runStep, 2000 + Math.random() * 1000);
-  }
-
-  setTimeout(runStep, 500);
+  el.innerHTML = header + `<div class="space-y-5">${sections ||
+    '<div class="font-tech text-[11px] text-outline">waiting for steps...</div>'}</div>`;
+  renderCapabilities();
 }
 
 // ── State ──────────────────────────────────────────────────────
@@ -501,7 +526,8 @@ function addLog(text, level) {
               level === 'dim' ? 'log-dim' : 'log-info';
   const row = document.createElement('div');
   row.className = 'flex gap-3';
-  row.innerHTML = `<span class="text-outline/50 shrink-0">${ts}</span><span class="${cls}">${text}</span>`;
+  row.innerHTML = `<span class="text-outline/50 shrink-0">${ts}</span><span class="${cls}"></span>`;
+  row.lastElementChild.textContent = text;
   el.appendChild(row);
   el.scrollTop = el.scrollHeight;
   while (el.children.length > 300) el.removeChild(el.firstChild);
@@ -519,23 +545,33 @@ function sendInstruction() {
   document.getElementById('sendBtn').className = document.getElementById('sendBtn').className.replace('bg-green-600', 'bg-outline/30');
 
   callService(
-    '/lingua/ground',
+    lingua('ground'),
     'ros2_lingua_interfaces/srv/GroundInstruction',
     { instruction },
     (result) => {
       const btn = document.getElementById('sendBtn');
       btn.disabled = false;
-      btn.className = btn.className.replace('bg-outline/30', 'bg-green-500/20');
+      btn.className = btn.className.replace('bg-outline/30', 'bg-green-600');
 
-      if (result && result.success) {
-        try {
-          const plan = JSON.parse(result.plan_json);
-          addLog(`[success] LLM Planner generated ${plan.steps.length}-step sequence. Feasibility check passed.`, 'success');
-          handlePlan({ data: result.plan_json });
-        } catch(e) {}
+      if (!result) { addLog('[warn] Grounding failed: no response', 'warn'); return; }
+      let plan = null;
+      try { plan = JSON.parse(result.plan_json); } catch (e) { /* shown below */ }
+      // Older grounding nodes don't send `dispatched`: a success then means it was sent
+      const dispatched = result.success && result.dispatched !== false;
+
+      if (dispatched) {
+        addLog(`[success] Plan generated: ${plan ? plan.steps.length : '?'} step(s).`, 'success');
+        if (plan) PlanState.loadPlan(tracker, plan);
+      } else if (plan && Array.isArray(plan.steps)) {
+        // Infeasible, plan-only (auto_execute off), or no dispatcher listening
+        const notExecuted = plan.feasible !== false;
+        PlanState.loadPlan(tracker, plan, { notExecuted, message: result.message });
+        addLog(`[warn] ${notExecuted ? 'Not executed' : 'Not feasible'}: ${result.message}`, 'warn');
       } else {
-        addLog(`[warn] Grounding failed: ${result ? result.message : 'no response'}`, 'warn');
+        addLog(`[warn] Grounding failed: ${result.message}`, 'warn');
       }
+      countPlan();
+      renderPlan();
     }
   );
   input.value = '';

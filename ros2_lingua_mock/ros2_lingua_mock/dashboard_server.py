@@ -41,12 +41,14 @@ class DashboardServerNode(Node):
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
+        # The page is static: the robot namespace goes in its query string
+        namespace = self.get_namespace().strip("/")
+        url = f"http://localhost:{port}/" + (f"?ns={namespace}" if namespace else "")
         self.get_logger().info(
             f"\n"
-            f"  ╔══════════════════════════════════════╗\n"
-            f"  ║   ros2_lingua dashboard running       ║\n"
-            f"  ║   http://localhost:{port}               ║\n"
-            f"  ╚══════════════════════════════════════╝\n"
+            f"  ros2_lingua dashboard running: {url}\n"
+            f"  (if rosbridge is on another machine, add rosbridge=ws://HOST:9090 "
+            f"to the query string)\n"
         )
 
     def destroy_node(self):

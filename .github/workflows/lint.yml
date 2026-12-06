@@ -34,8 +34,12 @@ jobs:
       # Check all Python packages: core, ROS 2 interface, mock, examples
       - name: ruff (lint + format check)
         run: |
-          ruff check ros2_lingua_core/ ros2_lingua/ ros2_lingua_mock/ examples/
-          ruff format --check ros2_lingua_core/ ros2_lingua/ ros2_lingua_mock/ examples/
+          ruff check ros2_lingua_core/ ros2_lingua/ ros2_lingua_mock/ examples/ docs/site/
+          ruff format --check ros2_lingua_core/ ros2_lingua/ ros2_lingua_mock/ examples/ docs/site/
+
+      # docs/index.html (the website) is generated from README.md; fail if it is stale.
+      - name: Website matches README
+        run: python3 docs/site/build.py --check
 
       # Type checking — starts permissive, tighten over time in mypy.ini.
       - name: mypy (type check)

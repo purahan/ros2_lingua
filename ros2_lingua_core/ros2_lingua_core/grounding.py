@@ -34,8 +34,10 @@ from .errors import (
     LinguaError,
     LLMBackendError,
     ParameterValidationError,
+    StructuredOutputError,
     UnsatisfiablePreconditionError,
 )
+from .plan_schema import PlanSchema
 from .registry import CapabilityRegistry
 from .validator import ParameterValidator
 
@@ -54,6 +56,17 @@ class LLMBackend(Protocol):
 
     The only requirement is a complete() method that takes a list of
     messages (OpenAI-style format) and returns the assistant reply string.
+
+    Structured output (optional): a backend may also define
+
+        def complete_structured(self, messages, schema: PlanSchema) -> dict | str
+
+    which asks the provider for a reply that follows schema.schema (a JSON
+    Schema built from the registry; see ros2_lingua_core.plan_schema) and
+    returns the plan object, or its JSON text. GroundingEngine uses it when
+    present, unless the backend has an attribute structured_output = False.
+    If the provider rejects the schema, raise StructuredOutputError: the
+    engine then falls back to complete() for that backend.
     """
 
     def complete(self, messages: list[dict[str, str]]) -> str:
@@ -192,7 +205,7 @@ def _infeasible(instruction: str, reason: str, code: str, **details: Any) -> "Ac
 # Grounding Engine
 # ------------------------------------------------------------------
 
-SYSTEM_PROMPT_TEMPLATE = """You are the action grounding engine for a ROS 2 robot.
+_PROMPT_HEADER = """You are the action grounding engine for a ROS 2 robot.
 
 Your job is to translate a natural language instruction into a structured
 execution plan using ONLY the capabilities listed below.
@@ -204,7 +217,12 @@ Rules:
 2. For each step, provide all required parameters. Use reasonable defaults for optional ones.
 3. If the instruction cannot be fulfilled with the available capabilities, set feasible to false.
 4. If multiple steps are needed, order them correctly based on their dependencies.
-5. Respond ONLY with a valid JSON object — no explanation, no markdown.
+"""
+
+# For backends without structured output: the format is described in the prompt.
+SYSTEM_PROMPT_TEMPLATE = (
+    _PROMPT_HEADER
+    + """5. Respond ONLY with a valid JSON object — no explanation, no markdown.
 
 Response format:
 {{
@@ -219,6 +237,15 @@ Response format:
   ]
 }}
 """
+)
+
+# For structured output: the provider enforces the format from the plan schema.
+STRUCTURED_SYSTEM_PROMPT_TEMPLATE = (
+    _PROMPT_HEADER
+    + """5. Return the plan in the required structured format. For an optional
+   parameter you want left at its default, use null.
+"""
+)
 
 
 class GroundingEngine:
@@ -245,6 +272,7 @@ class GroundingEngine:
         strict_params: bool = False,
         cache_ttl_sec: float = 0.0,
         cache_max_size: int = 128,
+        structured_output: bool = True,
     ):
         """
         Args:
@@ -267,6 +295,10 @@ class GroundingEngine:
             cache_max_size: Maximum number of cached plans, evicting the least recently
                              used entry when full. Nonpositive values disable caching.
                              Default 128.
+            structured_output: Use the backend's complete_structured(), if it has one,
+                             so the reply follows a JSON Schema built from the
+                             registry. If the provider rejects the schema, the engine
+                             falls back to complete() from then on. Default True.
         """
         self._registry = registry
         self._backend = backend
@@ -279,6 +311,8 @@ class GroundingEngine:
         self._cache_ttl_sec = cache_ttl_sec
         self._cache_max_size = cache_max_size
         self._validator = ParameterValidator() if validate_params else None
+        # Turned off for good if the provider rejects the plan schema
+        self._structured_output = structured_output
 
         # Cache: (instruction_hash, registry_hash) -> (ActionPlan, timestamp)
         self._plan_cache: OrderedDict[tuple[str, str], tuple[ActionPlan, float]] = OrderedDict()
@@ -351,18 +385,28 @@ class GroundingEngine:
                     del self._plan_cache[cache_key]
 
         capability_context = self._registry.to_llm_context(tags=tag_filter)
-        system_prompt = SYSTEM_PROMPT_TEMPLATE.format(capability_context=capability_context)
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": instruction},
-        ]
+        schema = self._plan_schema(tag_filter)
+        messages = self._messages(instruction, capability_context, schema)
 
         last_parse_error: str | None = None
         delay = self._retry_delay
 
         for attempt in range(1, self._max_retries + 1):
             try:
-                raw_response = self._backend.complete(messages)
+                if schema is not None:
+                    try:
+                        raw_response = self._backend.complete_structured(messages, schema)  # type: ignore[attr-defined]
+                    except StructuredOutputError as e:
+                        logger.warning(
+                            f"The LLM provider rejected the plan schema ({e}). "
+                            "Falling back to plain JSON replies for this backend."
+                        )
+                        self._structured_output = False
+                        schema = None
+                        messages = self._messages(instruction, capability_context, None)
+                        raw_response = self._backend.complete(messages)
+                else:
+                    raw_response = self._backend.complete(messages)
             except LLMBackendError as e:
                 logger.error(f"LLM backend failed: {e}")
                 return _infeasible(
@@ -373,10 +417,12 @@ class GroundingEngine:
                 return _infeasible(instruction, f"Unexpected error: {e}", ErrorCode.INTERNAL_ERROR)
 
             try:
-                plan = self._parse_response(raw_response, instruction)
+                plan = self._parse_response(
+                    raw_response, instruction, structured=schema is not None
+                )
             except json.JSONDecodeError as e:
                 last_parse_error = (
-                    f"LLM returned invalid JSON: {e}. Raw response: {raw_response[:200]}"
+                    f"LLM returned invalid JSON: {e}. Raw response: {str(raw_response)[:200]}"
                 )
                 if attempt < self._max_retries:
                     logger.warning(
@@ -418,20 +464,50 @@ class GroundingEngine:
             ErrorCode.INVALID_LLM_RESPONSE,
         )
 
-    def _parse_response(self, raw: str, instruction: str) -> ActionPlan:
-        """Parse the LLM JSON response into an ActionPlan."""
-        # Strip any accidental markdown fences, including language tags like ```json
-        cleaned = raw.strip()
-        if cleaned.startswith("```"):
-            # Drop the opening fence line entirely (handles ``` and ```json etc.)
-            lines = cleaned.split("\n")
-            cleaned = "\n".join(lines[1:])
-        if cleaned.endswith("```"):
-            lines = cleaned.split("\n")
-            cleaned = "\n".join(lines[:-1])
-        cleaned = cleaned.strip()
+    def _plan_schema(self, tag_filter: list[str] | None) -> PlanSchema | None:
+        """The plan schema, if this grounding call should use structured output."""
+        if not self._structured_output:
+            return None
+        if not callable(getattr(self._backend, "complete_structured", None)):
+            return None
+        if getattr(self._backend, "structured_output", True) is False:
+            return None
+        return self._registry.to_plan_schema(tags=tag_filter)
 
-        data = json.loads(cleaned)
+    @staticmethod
+    def _messages(
+        instruction: str, capability_context: str, schema: PlanSchema | None
+    ) -> list[dict[str, str]]:
+        template = SYSTEM_PROMPT_TEMPLATE if schema is None else STRUCTURED_SYSTEM_PROMPT_TEMPLATE
+        return [
+            {"role": "system", "content": template.format(capability_context=capability_context)},
+            {"role": "user", "content": instruction},
+        ]
+
+    def _parse_response(
+        self, raw: str | dict, instruction: str, structured: bool = False
+    ) -> ActionPlan:
+        """
+        Parse the LLM response into an ActionPlan. raw is the reply text, or
+        for structured output the plan object (or its text). Every check runs
+        either way: a reply that follows the schema can still name a
+        capability or value the registry rejects.
+        """
+        if isinstance(raw, dict):
+            data: Any = raw
+        else:
+            # Strip any accidental markdown fences, including language tags like ```json
+            cleaned = raw.strip()
+            if cleaned.startswith("```"):
+                # Drop the opening fence line entirely (handles ``` and ```json etc.)
+                lines = cleaned.split("\n")
+                cleaned = "\n".join(lines[1:])
+            if cleaned.endswith("```"):
+                lines = cleaned.split("\n")
+                cleaned = "\n".join(lines[:-1])
+            cleaned = cleaned.strip()
+
+            data = json.loads(cleaned)
 
         def invalid_response(message: str) -> ActionPlan:
             return _infeasible(
@@ -461,6 +537,9 @@ class GroundingEngine:
             parameters = step_data.get("parameters", {})
             if not isinstance(parameters, dict):
                 return invalid_response(f"steps[{index}].parameters must be an object")
+            if structured:
+                # The schema makes every parameter present; null means "use the default".
+                parameters = {k: v for k, v in parameters.items() if v is not None}
             # Validate that the capability actually exists
             if self._registry.get(cap_name) is None:
                 return _infeasible(

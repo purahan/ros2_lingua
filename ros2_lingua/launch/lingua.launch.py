@@ -50,6 +50,13 @@ def generate_launch_description():
         description="Time to live (in seconds) for the plan cache. 0.0 disables caching.",
     )
 
+    structured_output_arg = DeclareLaunchArgument(
+        "structured_output",
+        default_value="True",
+        description="Ask the LLM for replies that follow the plan schema, where the backend "
+        "supports it. Falls back to plain JSON replies if the provider rejects the schema.",
+    )
+
     allow_demo_mode_arg = DeclareLaunchArgument(
         "allow_demo_mode",
         default_value="False",
@@ -92,6 +99,7 @@ def generate_launch_description():
                 "ollama_host": LaunchConfiguration("ollama_host"),
                 "auto_chain": LaunchConfiguration("auto_chain"),
                 "cache_ttl_sec": LaunchConfiguration("cache_ttl_sec"),
+                "structured_output": LaunchConfiguration("structured_output"),
                 "auto_execute": LaunchConfiguration("auto_execute"),
             }
         ],
@@ -126,6 +134,7 @@ def generate_launch_description():
             ollama_host_arg,
             auto_chain_arg,
             cache_ttl_sec_arg,
+            structured_output_arg,
             allow_demo_mode_arg,
             recovery_arg,
             safe_fallback_arg,

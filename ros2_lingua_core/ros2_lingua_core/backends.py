@@ -13,12 +13,20 @@ Available backends:
 - AnthropicBackend  : Anthropic Claude API
 - OllamaBackend     : Local Ollama instance (no API key needed)
 - MockBackend       : Deterministic mock for testing
+
+OpenAI, Anthropic and Ollama also implement complete_structured(), which asks
+the provider for a reply that follows the plan schema (OpenAI Structured
+Outputs, Anthropic tool use, Ollama's `format`). Pass structured_output=False
+to a backend to use plain JSON replies instead.
 """
 
+import inspect
+import json
 import logging
 import time
 from dataclasses import dataclass
 from types import ModuleType
+from typing import Any
 
 from .errors import (
     LLMAuthError,
@@ -26,7 +34,9 @@ from .errors import (
     LLMModelNotFoundError,
     LLMRateLimitError,
     LLMTimeoutError,
+    StructuredOutputError,
 )
+from .plan_schema import PlanSchema
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +133,9 @@ def _with_retry(fn, retry_config: RetryConfig, backend_name: str):
         except LLMAuthError:
             # Credential and permission failures are permanent until configuration changes.
             raise
+        except StructuredOutputError:
+            # The provider rejected the request itself; the engine falls back instead.
+            raise
         except LLMBackendError as e:
             last_error = e
             if attempt == retry_config.max_retries:
@@ -160,6 +173,7 @@ class OpenAIBackend:
         model: str = "gpt-4o",
         timeout_sec: float = 30.0,
         retry: RetryConfig = None,
+        structured_output: bool = True,
     ):
         try:
             import openai
@@ -171,6 +185,7 @@ class OpenAIBackend:
         self._client = openai.OpenAI(api_key=api_key, timeout=timeout_sec, max_retries=0)
         self._model = model
         self._retry = retry or RetryConfig()
+        self.structured_output = structured_output
 
     def complete(self, messages: list[dict[str, str]]) -> str:
         def _call():
@@ -183,6 +198,41 @@ class OpenAIBackend:
                 return response.choices[0].message.content or ""
             except Exception as e:
                 raise _classify_sdk_error(e, self._openai, "OpenAI", self._model) from e
+
+        return _with_retry(_call, self._retry, "OpenAI")
+
+    def complete_structured(self, messages: list[dict[str, str]], schema: PlanSchema) -> Any:
+        """Ask for a reply that follows the plan schema (OpenAI Structured Outputs)."""
+
+        def _call():
+            try:
+                response = self._client.chat.completions.create(
+                    model=self._model,
+                    messages=messages,  # type: ignore
+                    temperature=0.0,
+                    response_format={  # type: ignore
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "action_plan",
+                            "schema": schema.schema,
+                            "strict": schema.strict,
+                        },
+                    },
+                )
+            except Exception as e:
+                if _matches_sdk_error(
+                    e, self._openai, "BadRequestError", "UnprocessableEntityError"
+                ):
+                    raise StructuredOutputError(
+                        f"OpenAI rejected the structured request for model '{self._model}': {e}",
+                        original=e,
+                    ) from e
+                raise _classify_sdk_error(e, self._openai, "OpenAI", self._model) from e
+            message = response.choices[0].message
+            refusal = getattr(message, "refusal", None)
+            if refusal:
+                return {"feasible": False, "reason": f"The model refused: {refusal}", "steps": []}
+            return message.content or ""
 
         return _with_retry(_call, self._retry, "OpenAI")
 
@@ -209,6 +259,7 @@ class AnthropicBackend:
         max_tokens: int = 1024,
         timeout_sec: float = 30.0,
         retry: RetryConfig = None,
+        structured_output: bool = True,
     ):
         try:
             import anthropic
@@ -223,28 +274,81 @@ class AnthropicBackend:
         self._max_tokens = max_tokens
         self._timeout_sec = timeout_sec
         self._retry = retry or RetryConfig()
+        self.structured_output = structured_output
+        # The anthropic SDK dropped `temperature` from messages.create() in 1.0;
+        # pass it only to SDKs that still accept it.
+        self._sampling = {"temperature": 0.0} if self._accepts_temperature() else {}
+
+    def _accepts_temperature(self) -> bool:
+        try:
+            parameters = inspect.signature(self._client.messages.create).parameters
+        except (TypeError, ValueError):
+            return False
+        return "temperature" in parameters or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+        )
+
+    @staticmethod
+    def _split_system(messages: list[dict[str, str]]) -> tuple[str, list[dict[str, str]]]:
+        system_content = ""
+        chat_messages = []
+        for msg in messages:
+            if msg["role"] == "system":
+                system_content = msg["content"]
+            else:
+                chat_messages.append(msg)
+        return system_content, chat_messages
 
     def complete(self, messages: list[dict[str, str]]) -> str:
         def _call():
             try:
-                system_content = ""
-                chat_messages = []
-                for msg in messages:
-                    if msg["role"] == "system":
-                        system_content = msg["content"]
-                    else:
-                        chat_messages.append(msg)
+                system_content, chat_messages = self._split_system(messages)
 
                 response = self._client.messages.create(
                     model=self._model,
                     max_tokens=self._max_tokens,
                     system=system_content,
                     messages=chat_messages,  # type: ignore
-                    temperature=0.0,
+                    **self._sampling,
                 )
                 return response.content[0].text
             except Exception as e:
                 raise _classify_sdk_error(e, self._anthropic, "Anthropic", self._model) from e
+
+        return _with_retry(_call, self._retry, "Anthropic")
+
+    def complete_structured(self, messages: list[dict[str, str]], schema: PlanSchema) -> Any:
+        """Ask for the plan as the input of a forced tool call, which follows the schema."""
+        tool = {
+            "name": "submit_plan",
+            "description": "Submit the execution plan for the instruction.",
+            "input_schema": schema.schema,
+        }
+
+        def _call():
+            system_content, chat_messages = self._split_system(messages)
+            try:
+                response = self._client.messages.create(
+                    model=self._model,
+                    max_tokens=self._max_tokens,
+                    system=system_content,
+                    messages=chat_messages,  # type: ignore
+                    tools=[tool],  # type: ignore
+                    tool_choice={"type": "tool", "name": "submit_plan"},
+                    **self._sampling,
+                )
+            except Exception as e:
+                if _matches_sdk_error(e, self._anthropic, "BadRequestError"):
+                    raise StructuredOutputError(
+                        f"Anthropic rejected the structured request for model '{self._model}': {e}",
+                        original=e,
+                    ) from e
+                raise _classify_sdk_error(e, self._anthropic, "Anthropic", self._model) from e
+            for block in response.content:
+                if getattr(block, "type", None) == "tool_use":
+                    return dict(block.input)
+            # No tool call: hand back any text, which the engine parses (or retries).
+            return "".join(getattr(block, "text", "") for block in response.content)
 
         return _with_retry(_call, self._retry, "Anthropic")
 
@@ -271,6 +375,7 @@ class OllamaBackend:
         host: str = "http://localhost:11434",
         timeout_sec: float = 60.0,
         retry: RetryConfig = None,
+        structured_output: bool = True,
     ):
         try:
             import ollama as _ollama
@@ -285,6 +390,7 @@ class OllamaBackend:
         self._host = host
         self._timeout_sec = timeout_sec
         self._retry = retry or RetryConfig()
+        self.structured_output = structured_output
 
     def complete(self, messages: list[dict[str, str]]) -> str:
         def _call():
@@ -296,33 +402,60 @@ class OllamaBackend:
                 )
                 return response["message"]["content"]
             except Exception as e:
-                if _matches_sdk_error(e, self._ollama, "ResponseError"):
-                    status_code = getattr(e, "status_code", None)
-                    if status_code in (401, 403):
-                        raise LLMAuthError(f"Ollama authentication failed: {e}", original=e) from e
-                    if status_code == 404:
-                        raise LLMModelNotFoundError(
-                            f"Ollama model '{self._model}' not found. "
-                            f"Pull it with: ollama pull {self._model}",
-                            original=e,
-                        ) from e
-                    if status_code == 408:
-                        raise LLMTimeoutError(f"Ollama request timed out: {e}", original=e) from e
-                    if status_code == 429:
-                        raise LLMRateLimitError(
-                            f"Ollama rate limit exceeded: {e}", original=e
-                        ) from e
-                if isinstance(e, TimeoutError):
-                    raise LLMTimeoutError(f"Ollama timeout: {e}", original=e) from e
-                if isinstance(e, ConnectionError):
-                    raise LLMBackendError(
-                        f"Cannot connect to Ollama at {self._host}. "
-                        "Is Ollama running? Try: ollama serve",
-                        original=e,
-                    ) from e
-                raise LLMBackendError(f"Ollama error: {e}", original=e) from e
+                raise self._classify(e) from e
 
         return _with_retry(_call, self._retry, "Ollama")
+
+    def complete_structured(self, messages: list[dict[str, str]], schema: PlanSchema) -> Any:
+        """Ask for a reply that follows the plan schema (Ollama's `format`, Ollama 0.5+)."""
+
+        def _call():
+            try:
+                response = self._client.chat(
+                    model=self._model,
+                    messages=messages,
+                    format=schema.schema,
+                    options={"temperature": 0.0},
+                )
+                return response["message"]["content"]
+            except Exception as e:
+                if (
+                    _matches_sdk_error(e, self._ollama, "ResponseError")
+                    and getattr(e, "status_code", None) == 400
+                ):
+                    raise StructuredOutputError(
+                        f"Ollama rejected the structured request for model '{self._model}' "
+                        f"(structured output needs Ollama 0.5 or later): {e}",
+                        original=e,
+                    ) from e
+                raise self._classify(e) from e
+
+        return _with_retry(_call, self._retry, "Ollama")
+
+    def _classify(self, e: Exception) -> LLMBackendError:
+        """Map an Ollama client error to the LLMBackendError hierarchy."""
+        if _matches_sdk_error(e, self._ollama, "ResponseError"):
+            status_code = getattr(e, "status_code", None)
+            if status_code in (401, 403):
+                return LLMAuthError(f"Ollama authentication failed: {e}", original=e)
+            if status_code == 404:
+                return LLMModelNotFoundError(
+                    f"Ollama model '{self._model}' not found. "
+                    f"Pull it with: ollama pull {self._model}",
+                    original=e,
+                )
+            if status_code == 408:
+                return LLMTimeoutError(f"Ollama request timed out: {e}", original=e)
+            if status_code == 429:
+                return LLMRateLimitError(f"Ollama rate limit exceeded: {e}", original=e)
+        if isinstance(e, TimeoutError):
+            return LLMTimeoutError(f"Ollama timeout: {e}", original=e)
+        if isinstance(e, ConnectionError):
+            return LLMBackendError(
+                f"Cannot connect to Ollama at {self._host}. Is Ollama running? Try: ollama serve",
+                original=e,
+            )
+        return LLMBackendError(f"Ollama error: {e}", original=e)
 
 
 # ------------------------------------------------------------------
@@ -342,13 +475,21 @@ class MockBackend:
 
         # Simulate failures
         backend = MockBackend.failing(LLMTimeoutError("timed out"), retries_before_success=2)
+
+        # Structured output: GroundingEngine calls complete_structured() with the
+        # plan schema, kept in last_schema; the reply is returned as a parsed object.
+        backend = MockBackend('{"feasible": true, "steps": [...]}', structured=True)
     """
 
-    def __init__(self, fixed_response: str = ""):
+    def __init__(self, fixed_response: str = "", structured: bool = False):
         self._response = fixed_response
         self._fail_with: Exception | None = None
         self._retries_before_success = 0
         self._call_count = 0
+        # GroundingEngine uses complete_structured() only when this is True.
+        self.structured_output = structured
+        self.last_messages: list[dict[str, str]] | None = None
+        self.last_schema: PlanSchema | None = None
 
     @classmethod
     def failing(
@@ -370,13 +511,12 @@ class MockBackend:
 
     def complete(self, messages: list[dict[str, str]]) -> str:
         self._call_count += 1
+        self.last_messages = messages
         if self._fail_with and self._call_count <= self._retries_before_success:
             raise self._fail_with
 
         if self._response:
             return self._response
-
-        import json
 
         last_msg = messages[-1]["content"].lower() if messages else ""
         if "impossible" in last_msg or "cannot do this" in last_msg or "infeasible" in last_msg:
@@ -389,3 +529,12 @@ class MockBackend:
                 "reason": "OK",
             }
         )
+
+    def complete_structured(self, messages: list[dict[str, str]], schema: PlanSchema) -> Any:
+        """The same replies as complete(), parsed; a reply that isn't JSON is returned as text."""
+        self.last_schema = schema
+        reply = self.complete(messages)
+        try:
+            return json.loads(reply)
+        except json.JSONDecodeError:
+            return reply

@@ -826,6 +826,34 @@ class MyBackend:
         return my_llm_call(messages)  # return the response string
 ```
 
+### Structured output
+
+The OpenAI, Anthropic and Ollama backends ask the provider for a reply that follows a JSON Schema of the plan, instead of asking for JSON in the prompt and hoping. The schema is built from the registry for every grounding call: each step must name one of the offered capabilities (the same ones the tag filter shows the LLM), with that capability's parameters, types, `minimum`/`maximum` and `enum`. That removes most `invalid_llm_response` failures, and the retries they cost.
+
+| Backend | How the schema is sent |
+|---|---|
+| `OpenAIBackend` | Structured Outputs (`response_format` with `json_schema`; strict mode when every parameter has a JSON type) |
+| `AnthropicBackend` | A `submit_plan` tool the model is made to call, whose input schema is the plan |
+| `OllamaBackend` | The `format` argument (needs Ollama 0.5 or later) |
+
+The schema is a convenience, not a safety check. Every plan still goes through the same checks: registered capabilities, parameter types and limits, preconditions and, in the dispatcher, the registry check before anything moves.
+
+If the provider rejects the schema (a model without structured output, an older Ollama server, a schema over the provider's size limits), the engine logs a warning and switches that backend to plain JSON replies. To turn it off yourself, pass `structured_output=False` to a backend or to `GroundingEngine`, or set the grounding node's `structured_output` parameter (launch argument `structured_output:=false`).
+
+A custom backend can opt in by adding one method. It receives a `PlanSchema` (`schema.schema` is the JSON Schema; `schema.strict` says whether it fits strict modes such as OpenAI's) and returns the plan as a dict, or as JSON text. Every parameter is present in the reply; `null` means "use the default". Raise `StructuredOutputError` if your provider rejects the schema, and the engine falls back to `complete()`.
+
+```python
+from ros2_lingua_core import PlanSchema, StructuredOutputError
+
+
+class MyBackend:
+    def complete(self, messages: list[dict]) -> str:
+        return my_llm_call(messages)
+
+    def complete_structured(self, messages: list[dict], schema: PlanSchema) -> dict:
+        return my_llm_call_with_schema(messages, schema.schema)  # the plan as a dict
+```
+
 `RetryConfig` controls provider retries for transient errors. The OpenAI and Anthropic SDK retries are disabled so they do not multiply this count. `GroundingEngine` uses `max_retries`, `retry_delay`, and `retry_backoff` only when a response is not valid JSON. Authentication and model-not-found errors are not retried; `ground()` returns an infeasible `ActionPlan` with the backend error in its reason.
 
 | Backend | API Key | Best for |

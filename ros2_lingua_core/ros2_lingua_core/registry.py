@@ -16,6 +16,7 @@ from typing import Any
 
 from . import tokens
 from .errors import CircularDependencyError, UnsatisfiablePreconditionError
+from .plan_schema import PlanSchema, build_plan_schema
 from .schema import Capability
 
 
@@ -344,6 +345,28 @@ class CapabilityRegistry:
     # LLM context generation
     # ------------------------------------------------------------------
 
+    def offered_capabilities(self, tags: list[str] | None = None) -> list[Capability]:
+        """
+        The capabilities offered to the LLM for this tag filter: those with at
+        least one of the tags, plus every untagged capability (so nothing is
+        hidden by accident). With tags=None, all of them.
+        """
+        with self._lock:
+            if tags is None:
+                return list(self._capabilities.values())
+            capabilities = self.get_by_tags(tags, match="any")
+            seen = {c.name for c in capabilities}
+            capabilities.extend(c for c in self.get_untagged() if c.name not in seen)
+            return capabilities
+
+    def to_plan_schema(self, tags: list[str] | None = None) -> PlanSchema | None:
+        """
+        The JSON Schema for a plan using the capabilities to_llm_context(tags)
+        shows the LLM, for backends with structured output. None if no
+        capability is offered. See ros2_lingua_core.plan_schema.
+        """
+        return build_plan_schema(self.offered_capabilities(tags))
+
     def to_llm_context(self, tags: list[str] | None = None) -> str:
         """
         Returns a formatted string describing registered capabilities,
@@ -362,17 +385,7 @@ class CapabilityRegistry:
             if not self._capabilities:
                 return "No capabilities are currently registered."
 
-            if tags is not None:
-                capabilities = self.get_by_tags(tags, match="any")
-                # Always include untagged capabilities so nothing is accidentally hidden
-                untagged = self.get_untagged()
-                seen = {c.name for c in capabilities}
-                for c in untagged:
-                    if c.name not in seen:
-                        capabilities.append(c)
-            else:
-                capabilities = list(self._capabilities.values())
-
+            capabilities = self.offered_capabilities(tags)
             if not capabilities:
                 return f"No capabilities found matching tags: {tags}"
 

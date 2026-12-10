@@ -3164,3 +3164,513 @@ class TestBackendErrorHandling:
         result = _with_retry(failing_then_succeeding_fn, retry_config, "test")
         assert result == "success"
         assert call_count == 3  # Should retry twice then succeed
+
+
+# ------------------------------------------------------------------
+# Structured output (#95)
+# ------------------------------------------------------------------
+
+
+def _structured_registry():
+    """Mock-robot-like capabilities with limits, enums and an optional parameter."""
+    r = CapabilityRegistry()
+    r.register(
+        Capability(
+            name="stabilize_robot",
+            description="Stabilizes the robot",
+            ros_action="humanoid/stabilize",
+            postconditions=["robot_is_balanced"],
+            tags=["balance"],
+        )
+    )
+    r.register(
+        Capability(
+            name="navigate_to_location",
+            description="Walks the robot to a named location",
+            ros_action="humanoid/navigate",
+            parameters=[
+                CapabilityParameter(
+                    "location_name", "string", "Where to go", enum=["table", "door"]
+                ),
+                CapabilityParameter(
+                    "speed",
+                    "float",
+                    "Fraction of max speed",
+                    required=False,
+                    default=0.5,
+                    minimum=0.1,
+                    maximum=1.0,
+                ),
+            ],
+            preconditions=["robot_is_balanced"],
+            postconditions=["robot_at_location"],
+            tags=["locomotion"],
+        )
+    )
+    r.register(
+        Capability(
+            name="say",
+            description="Speaks a message",
+            ros_service="speech/say",
+            parameters=[CapabilityParameter("message", "string", "What to say")],
+        )
+    )
+    return r
+
+
+def _plan_json(*steps, feasible=True, reason=""):
+    return json.dumps(
+        {
+            "feasible": feasible,
+            "reason": reason,
+            "steps": [
+                {"capability_name": name, "parameters": params, "rationale": ""}
+                for name, params in steps
+            ],
+        }
+    )
+
+
+def _variants(plan_schema):
+    return plan_schema.schema["properties"]["steps"]["items"]["anyOf"]
+
+
+class TestPlanSchema:
+    def test_one_variant_per_offered_capability(self):
+        schema = _structured_registry().to_plan_schema()
+        names = [v["properties"]["capability_name"]["enum"] for v in _variants(schema)]
+        assert names == [["stabilize_robot"], ["navigate_to_location"], ["say"]]
+        assert schema.schema["required"] == ["feasible", "reason", "steps"]
+
+    def test_tag_filter_matches_the_prompt_context(self):
+        registry = _structured_registry()
+        schema = registry.to_plan_schema(tags=["locomotion"])
+        names = [v["properties"]["capability_name"]["enum"][0] for v in _variants(schema)]
+        # Tagged matches plus untagged capabilities, as in to_llm_context()
+        assert names == ["navigate_to_location", "say"]
+        assert [c.name for c in registry.offered_capabilities(["locomotion"])] == names
+
+    def test_parameters_are_typed_with_limits(self):
+        nav = _variants(_structured_registry().to_plan_schema())[1]
+        params = nav["properties"]["parameters"]
+        assert params["properties"]["location_name"] == {
+            "description": "Where to go",
+            "type": "string",
+            "enum": ["table", "door"],
+        }
+        speed = params["properties"]["speed"]
+        # Optional: nullable, and null means "use the default"
+        assert speed["type"] == ["number", "null"]
+        assert (speed["minimum"], speed["maximum"]) == (0.1, 1.0)
+
+    def test_optional_enum_allows_null(self):
+        from ros2_lingua_core import build_plan_schema
+
+        cap = Capability(
+            name="set_mode",
+            description="",
+            ros_service="mode",
+            parameters=[
+                CapabilityParameter("mode", "string", "", required=False, enum=["a", "b"]),
+                CapabilityParameter("count", "int", "", minimum=1),
+            ],
+        )
+        props = build_plan_schema([cap]).schema["properties"]["steps"]["items"]["anyOf"][0]
+        props = props["properties"]["parameters"]["properties"]
+        assert props["mode"]["enum"] == ["a", "b", None]
+        assert props["count"] == {"type": "integer", "minimum": 1}
+
+    def test_every_object_is_closed_and_fully_required(self):
+        """What OpenAI's strict mode requires of every object in the schema."""
+
+        def objects(node):
+            if isinstance(node, dict):
+                if node.get("type") == "object":
+                    yield node
+                for value in node.values():
+                    yield from objects(value)
+            elif isinstance(node, list):
+                for value in node:
+                    yield from objects(value)
+
+        schema = _structured_registry().to_plan_schema()
+        assert schema.strict
+        found = list(objects(schema.schema))
+        assert len(found) == 1 + 3 * 2  # the plan, and each step and its parameters
+        for obj in found:
+            assert obj["additionalProperties"] is False
+            assert obj["required"] == list(obj["properties"])
+
+    def test_untyped_parameters_make_the_schema_non_strict(self):
+        from ros2_lingua_core import build_plan_schema
+
+        for param_type in ("list", "geometry_msgs/Pose"):
+            cap = Capability(
+                name="go",
+                description="",
+                ros_action="go",
+                parameters=[CapabilityParameter("target", param_type, "Target")],
+            )
+            schema = build_plan_schema([cap])
+            assert not schema.strict
+            target = _variants(schema)[0]["properties"]["parameters"]["properties"]["target"]
+            assert target == {"description": "Target"}
+
+    def test_no_offered_capability_gives_no_schema(self):
+        from ros2_lingua_core import build_plan_schema
+
+        assert build_plan_schema([]) is None
+        assert CapabilityRegistry().to_plan_schema() is None
+
+
+class TestStructuredGrounding:
+    def test_structured_backend_gets_schema_and_structured_prompt(self):
+        backend = MockBackend(
+            _plan_json(("navigate_to_location", {"location_name": "table", "speed": 0.8})),
+            structured=True,
+        )
+        engine = GroundingEngine(_structured_registry(), backend, auto_chain=False)
+
+        plan = engine.ground("go to the table", tag_filter=["locomotion"])
+
+        assert plan.feasible
+        assert plan.steps[0].parameters == {"location_name": "table", "speed": 0.8}
+        names = [
+            v["properties"]["capability_name"]["enum"][0] for v in _variants(backend.last_schema)
+        ]
+        assert names == ["navigate_to_location", "say"]
+        system_prompt = backend.last_messages[0]["content"]
+        assert "Response format" not in system_prompt
+        assert "use null" in system_prompt
+
+    def test_null_optional_parameter_gets_its_default(self):
+        backend = MockBackend(
+            _plan_json(("navigate_to_location", {"location_name": "door", "speed": None})),
+            structured=True,
+        )
+        plan = GroundingEngine(_structured_registry(), backend, auto_chain=False).ground("go")
+        assert plan.steps[0].parameters == {"location_name": "door", "speed": 0.5}
+
+    def test_structured_reply_still_checked_against_registry(self):
+        registry = _structured_registry()
+        cases = [
+            (("fly_away", {}), ErrorCode.UNKNOWN_CAPABILITY),
+            (
+                ("navigate_to_location", {"location_name": "table", "speed": 5.0}),
+                ErrorCode.INVALID_PARAMETERS,
+            ),
+            (
+                ("navigate_to_location", {"location_name": "kitchen", "speed": None}),
+                ErrorCode.INVALID_PARAMETERS,
+            ),
+            (("say", {"message": None}), ErrorCode.INVALID_PARAMETERS),
+        ]
+        for step, code in cases:
+            backend = MockBackend(_plan_json(step), structured=True)
+            plan = GroundingEngine(registry, backend, auto_chain=False).ground("do it")
+            assert not plan.feasible, step
+            assert plan.error_code == code, step
+
+    def test_structured_reply_is_auto_chained(self):
+        backend = MockBackend(
+            _plan_json(("navigate_to_location", {"location_name": "table", "speed": None})),
+            structured=True,
+        )
+        plan = GroundingEngine(_structured_registry(), backend).ground("go to the table")
+        assert [s.capability_name for s in plan.steps] == [
+            "stabilize_robot",
+            "navigate_to_location",
+        ]
+
+    def test_declined_structured_reply(self):
+        backend = MockBackend(_plan_json(feasible=False, reason="No arm"), structured=True)
+        plan = GroundingEngine(_structured_registry(), backend).ground("juggle")
+        assert not plan.feasible
+        assert plan.error_code == ErrorCode.LLM_DECLINED
+        assert plan.reason == "No arm"
+
+    def test_backend_with_only_complete_is_unchanged(self):
+        class TextOnlyBackend:
+            def __init__(self):
+                self.messages = None
+
+            def complete(self, messages):
+                self.messages = messages
+                return _plan_json(("say", {"message": "hi"}))
+
+        backend = TextOnlyBackend()
+        plan = GroundingEngine(_structured_registry(), backend).ground("say hi")
+        assert plan.feasible
+        assert "Response format" in backend.messages[0]["content"]
+
+    def test_mock_backend_is_text_only_by_default(self):
+        backend = MockBackend(_plan_json(("say", {"message": "hi"})))
+        plan = GroundingEngine(_structured_registry(), backend).ground("say hi")
+        assert plan.feasible
+        assert backend.last_schema is None
+
+    def test_engine_option_turns_structured_output_off(self):
+        backend = MockBackend(_plan_json(("say", {"message": "hi"})), structured=True)
+        engine = GroundingEngine(_structured_registry(), backend, structured_output=False)
+        assert engine.ground("say hi").feasible
+        assert backend.last_schema is None
+        assert "Response format" in backend.last_messages[0]["content"]
+
+    def test_rejected_schema_falls_back_to_text_for_good(self):
+        from ros2_lingua_core import StructuredOutputError
+
+        class PickyBackend:
+            structured_calls = 0
+            prompts: list = []
+
+            def complete_structured(self, messages, schema):
+                self.structured_calls += 1
+                raise StructuredOutputError("schema not supported")
+
+            def complete(self, messages):
+                self.prompts.append(messages[0]["content"])
+                return _plan_json(("say", {"message": "hi"}))
+
+        backend = PickyBackend()
+        engine = GroundingEngine(_structured_registry(), backend, auto_chain=False)
+
+        assert engine.ground("say hi").feasible
+        assert engine.ground("say hi again").feasible
+        assert backend.structured_calls == 1
+        assert all("Response format" in prompt for prompt in backend.prompts)
+        assert len(backend.prompts) == 2
+
+    def test_structured_text_reply_that_is_not_json_is_retried(self, monkeypatch):
+        import time
+
+        monkeypatch.setattr(time, "sleep", lambda _: None)
+        backend = MockBackend("Sure! Here is the plan.", structured=True)
+        engine = GroundingEngine(_structured_registry(), backend, max_retries=2, retry_delay=0)
+        plan = engine.ground("say hi")
+        assert plan.error_code == ErrorCode.INVALID_LLM_RESPONSE
+        assert backend._call_count == 2
+
+    def test_structured_output_error_is_never_retried(self):
+        from ros2_lingua_core import RetryConfig, StructuredOutputError
+        from ros2_lingua_core.backends import _with_retry
+
+        calls = 0
+
+        def rejected():
+            nonlocal calls
+            calls += 1
+            raise StructuredOutputError("bad schema")
+
+        with pytest.raises(StructuredOutputError):
+            _with_retry(rejected, RetryConfig(max_retries=5, base_delay_sec=0), "test")
+        assert calls == 1
+
+
+class TestStructuredBackends:
+    """Each provider gets the schema in its own form, and rejections fall back."""
+
+    @staticmethod
+    def _fake_openai(monkeypatch, create):
+        from types import ModuleType
+
+        class BadRequestError(Exception):
+            pass
+
+        class FakeOpenAI:
+            def __init__(self, **kwargs):
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+        sdk = ModuleType("openai")
+        sdk.OpenAI = FakeOpenAI
+        sdk.BadRequestError = BadRequestError
+        monkeypatch.setitem(sys.modules, "openai", sdk)
+        return sdk
+
+    @staticmethod
+    def _openai_reply(content=None, refusal=None):
+        message = SimpleNamespace(content=content, refusal=refusal)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    def test_openai_sends_json_schema(self, monkeypatch):
+        from ros2_lingua_core import OpenAIBackend, RetryConfig
+
+        requests = []
+
+        def create(**kwargs):
+            requests.append(kwargs)
+            return self._openai_reply(_plan_json(("say", {"message": "hi"})))
+
+        self._fake_openai(monkeypatch, create)
+        backend = OpenAIBackend(api_key="test", retry=RetryConfig.no_retry())
+        plan = GroundingEngine(_structured_registry(), backend).ground("say hi")
+
+        assert plan.feasible
+        response_format = requests[0]["response_format"]
+        assert response_format["type"] == "json_schema"
+        assert response_format["json_schema"]["name"] == "action_plan"
+        assert response_format["json_schema"]["strict"] is True
+        assert response_format["json_schema"]["schema"]["required"] == [
+            "feasible",
+            "reason",
+            "steps",
+        ]
+
+    def test_openai_refusal_is_a_declined_plan(self, monkeypatch):
+        from ros2_lingua_core import OpenAIBackend, RetryConfig
+
+        self._fake_openai(monkeypatch, lambda **kw: self._openai_reply(refusal="Not allowed"))
+        backend = OpenAIBackend(api_key="test", retry=RetryConfig.no_retry())
+        plan = GroundingEngine(_structured_registry(), backend).ground("say hi")
+
+        assert plan.error_code == ErrorCode.LLM_DECLINED
+        assert "Not allowed" in plan.reason
+
+    def test_openai_bad_request_falls_back_to_text(self, monkeypatch):
+        from ros2_lingua_core import OpenAIBackend, RetryConfig
+
+        requests = []
+
+        def create(**kwargs):
+            requests.append(kwargs)
+            if "response_format" in kwargs:
+                raise sdk.BadRequestError("response_format json_schema is not supported")
+            return self._openai_reply(_plan_json(("say", {"message": "hi"})))
+
+        sdk = self._fake_openai(monkeypatch, create)
+        backend = OpenAIBackend(api_key="test", retry=RetryConfig(max_retries=3, base_delay_sec=0))
+        plan = GroundingEngine(_structured_registry(), backend).ground("say hi")
+
+        assert plan.feasible
+        assert ["response_format" in r for r in requests] == [True, False]
+
+    def test_openai_backend_option_turns_structured_output_off(self, monkeypatch):
+        from ros2_lingua_core import OpenAIBackend, RetryConfig
+
+        requests = []
+
+        def create(**kwargs):
+            requests.append(kwargs)
+            return self._openai_reply(_plan_json(("say", {"message": "hi"})))
+
+        self._fake_openai(monkeypatch, create)
+        backend = OpenAIBackend(
+            api_key="test", retry=RetryConfig.no_retry(), structured_output=False
+        )
+        assert GroundingEngine(_structured_registry(), backend).ground("say hi").feasible
+        assert "response_format" not in requests[0]
+
+    def test_anthropic_forces_the_plan_tool(self, monkeypatch):
+        from ros2_lingua_core import AnthropicBackend, RetryConfig
+
+        plan_input = json.loads(_plan_json(("say", {"message": "hi"})))
+        client = Mock()
+        client.messages.create.return_value = SimpleNamespace(
+            content=[
+                SimpleNamespace(type="text", text="Planning."),
+                SimpleNamespace(type="tool_use", input=plan_input),
+            ]
+        )
+        sdk = SimpleNamespace(Anthropic=Mock(return_value=client))
+        monkeypatch.setitem(sys.modules, "anthropic", sdk)
+
+        backend = AnthropicBackend(api_key="test", retry=RetryConfig.no_retry())
+        plan = GroundingEngine(_structured_registry(), backend).ground("say hi")
+
+        assert plan.feasible
+        kwargs = client.messages.create.call_args.kwargs
+        assert kwargs["tool_choice"] == {"type": "tool", "name": "submit_plan"}
+        assert kwargs["tools"][0]["name"] == "submit_plan"
+        assert kwargs["tools"][0]["input_schema"]["required"] == ["feasible", "reason", "steps"]
+        assert "use null" in kwargs["system"]
+
+    def test_anthropic_bad_request_is_a_structured_output_error(self, monkeypatch):
+        from types import ModuleType
+
+        from ros2_lingua_core import AnthropicBackend, RetryConfig, StructuredOutputError
+
+        class BadRequestError(Exception):
+            pass
+
+        client = Mock()
+        client.messages.create.side_effect = BadRequestError("tools not supported")
+        sdk = ModuleType("anthropic")
+        sdk.Anthropic = Mock(return_value=client)
+        sdk.BadRequestError = BadRequestError
+        monkeypatch.setitem(sys.modules, "anthropic", sdk)
+
+        backend = AnthropicBackend(
+            api_key="test", retry=RetryConfig(max_retries=3, base_delay_sec=0)
+        )
+        schema = _structured_registry().to_plan_schema()
+        with pytest.raises(StructuredOutputError):
+            backend.complete_structured([{"role": "user", "content": "hi"}], schema)
+        assert client.messages.create.call_count == 1
+
+    def test_ollama_sends_schema_as_format(self, monkeypatch):
+        from ros2_lingua_core import OllamaBackend, RetryConfig
+
+        client = Mock()
+        client.chat.return_value = {"message": {"content": _plan_json(("say", {"message": "hi"}))}}
+        sdk = SimpleNamespace(Client=Mock(return_value=client))
+        monkeypatch.setitem(sys.modules, "ollama", sdk)
+
+        backend = OllamaBackend(retry=RetryConfig.no_retry())
+        plan = GroundingEngine(_structured_registry(), backend).ground("say hi")
+
+        assert plan.feasible
+        fmt = client.chat.call_args.kwargs["format"]
+        assert fmt["required"] == ["feasible", "reason", "steps"]
+
+    def test_ollama_400_is_a_structured_output_error(self, monkeypatch):
+        from types import ModuleType
+
+        from ros2_lingua_core import (
+            LLMModelNotFoundError,
+            OllamaBackend,
+            RetryConfig,
+            StructuredOutputError,
+        )
+
+        class ResponseError(Exception):
+            def __init__(self, message, status_code):
+                super().__init__(message)
+                self.status_code = status_code
+
+        status = 400
+
+        def chat(**kwargs):
+            raise ResponseError("invalid format", status)
+
+        sdk = ModuleType("ollama")
+        sdk.ResponseError = ResponseError
+        sdk.Client = Mock(return_value=SimpleNamespace(chat=chat))
+        monkeypatch.setitem(sys.modules, "ollama", sdk)
+
+        backend = OllamaBackend(retry=RetryConfig.no_retry())
+        schema = _structured_registry().to_plan_schema()
+        messages = [{"role": "user", "content": "hi"}]
+        with pytest.raises(StructuredOutputError, match="Ollama 0.5"):
+            backend.complete_structured(messages, schema)
+        status = 404
+        with pytest.raises(LLMModelNotFoundError):
+            backend.complete_structured(messages, schema)
+
+    def test_anthropic_sdk_without_temperature(self, monkeypatch):
+        """anthropic>=1.0 dropped `temperature` from messages.create(); don't pass it."""
+        from ros2_lingua_core import AnthropicBackend, RetryConfig
+
+        requests = []
+
+        def create(*, model, max_tokens, messages, system=None, tools=None, tool_choice=None):
+            requests.append({"tools": tools})
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text="ok")])
+
+        client = SimpleNamespace(messages=SimpleNamespace(create=create))
+        sdk = SimpleNamespace(Anthropic=Mock(return_value=client))
+        monkeypatch.setitem(sys.modules, "anthropic", sdk)
+
+        backend = AnthropicBackend(api_key="test", retry=RetryConfig.no_retry())
+        assert backend.complete([{"role": "user", "content": "hi"}]) == "ok"
+        schema = _structured_registry().to_plan_schema()
+        assert backend.complete_structured([{"role": "user", "content": "hi"}], schema) == "ok"
+        assert len(requests) == 2

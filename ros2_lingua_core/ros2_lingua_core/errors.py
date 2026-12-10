@@ -20,7 +20,8 @@ Hierarchy:
     │   ├── LLMAuthError            (credentials rejected)
     │   ├── LLMTimeoutError         (LLM took too long)
     │   ├── LLMRateLimitError       (API rate limit hit)
-    │   └── LLMModelNotFoundError   (model doesn't exist)
+    │   ├── LLMModelNotFoundError   (model doesn't exist)
+    │   └── StructuredOutputError   (provider rejected the plan schema)
     ├── GroundingError              (grounding engine logic failed)
     │   ├── HallucinationError      (LLM referenced unknown capability)
     │   ├── InfeasibleError         (instruction cannot be executed)
@@ -109,6 +110,17 @@ class LLMRateLimitError(LLMBackendError):
 
 class LLMModelNotFoundError(LLMBackendError):
     """Raised when the specified model does not exist on the backend."""
+
+    pass
+
+
+class StructuredOutputError(LLMBackendError):
+    """
+    Raised by a backend's complete_structured() when the provider rejects the
+    plan schema, e.g. because the model doesn't support structured output or
+    the schema exceeds the provider's limits. GroundingEngine then falls back
+    to plain complete() for that backend. It is never retried.
+    """
 
     pass
 

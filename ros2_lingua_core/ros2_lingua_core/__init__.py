@@ -14,9 +14,11 @@ from .errors import (
     LLMTimeoutError,
     ParameterValidationError,
     PlanningError,
+    StructuredOutputError,
     UnsatisfiablePreconditionError,
 )
 from .grounding import ActionPlan, ActionStep, GroundingEngine, LLMBackend
+from .plan_schema import PlanSchema, build_plan_schema
 from .recovery import RecoveryConfig, RecoveryDecision, RecoveryPlanner
 from .registry import CapabilityRegistry
 from .schema import Capability, CapabilityParameter, Tags
@@ -34,6 +36,8 @@ __all__ = [
     "ActionPlan",
     "ActionStep",
     "LLMBackend",
+    "PlanSchema",
+    "build_plan_schema",
     "OpenAIBackend",
     "AnthropicBackend",
     "OllamaBackend",
@@ -51,6 +55,7 @@ __all__ = [
     "LLMTimeoutError",
     "LLMRateLimitError",
     "LLMModelNotFoundError",
+    "StructuredOutputError",
     "GroundingError",
     "HallucinationError",
     "InfeasibleError",

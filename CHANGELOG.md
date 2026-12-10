@@ -2,6 +2,20 @@
 
 All notable changes to ros2_lingua. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.x.0) may contain breaking changes; they are listed under "Upgrading".
 
+## [Unreleased]
+
+### Added
+
+- Structured output: the OpenAI, Anthropic and Ollama backends ask the provider for a reply that follows a JSON Schema of the plan, built from the registry (OpenAI Structured Outputs, Anthropic tool use, Ollama's `format`). If the provider rejects the schema, grounding falls back to plain JSON replies. Turn it off with `structured_output=False` on a backend or `GroundingEngine`, or the grounding node's `structured_output` parameter. Custom backends can opt in with `complete_structured()`. Adds `CapabilityRegistry.to_plan_schema()`, `offered_capabilities()`, `PlanSchema`, `build_plan_schema()` and `StructuredOutputError` ([#95](https://github.com/purahan/ros2_lingua/issues/95)).
+
+### Changed
+
+- With structured output, the LLM can only name capabilities offered by the tag filter (the prompt already said so); before, a reply naming a registered capability outside the filter was accepted ([#95](https://github.com/purahan/ros2_lingua/issues/95)).
+
+### Fixed
+
+- `AnthropicBackend` works with the current `anthropic` package: version 1.0 of the SDK removed `temperature` from `messages.create()`, so every call failed. It is now passed only to SDK versions that accept it.
+
 ## [0.2.0] - 2026-12-07
 
 0.1.0 was a working prototype. 0.2.0 makes it safe to point at a robot: steps really run on the robot and fail closed, plans are checked before anything moves, failures can be recovered from, and a person can approve plans first. The stabilization work is tracked in [#53](https://github.com/purahan/ros2_lingua/issues/53).

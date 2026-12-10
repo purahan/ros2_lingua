@@ -73,6 +73,9 @@ class GroundingNode(Node):
         self.declare_parameter("ollama_host", "http://localhost:11434")
         self.declare_parameter("auto_chain", True)
         self.declare_parameter("cache_ttl_sec", 0.0)
+        # Ask the LLM for schema-constrained replies where the backend supports it
+        # (falls back to plain JSON replies if the provider rejects the schema)
+        self.declare_parameter("structured_output", True)
         # Send feasible plans to the dispatcher straight away. When false, every
         # lingua/ground request is plan-only: plans run via lingua/execute.
         self.declare_parameter("auto_execute", True)
@@ -151,6 +154,7 @@ class GroundingNode(Node):
         model_options = {"model": model} if model else {}
         auto_chain = self.get_parameter("auto_chain").value
         cache_ttl_sec = self.get_parameter("cache_ttl_sec").value
+        structured_output = self.get_parameter("structured_output").value
 
         # Read API key from environment — never expose via ROS 2 param server
         api_key = os.environ.get("LINGUA_LLM_API_KEY", "")
@@ -183,6 +187,7 @@ class GroundingNode(Node):
             backend=backend,
             auto_chain=auto_chain,
             cache_ttl_sec=cache_ttl_sec,
+            structured_output=structured_output,
         )
 
     def _handle_register(self, request, response):

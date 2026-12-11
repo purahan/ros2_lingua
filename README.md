@@ -85,7 +85,7 @@ Most LLM-to-robot integrations today are one-off scripts i.e. they hardcode topi
 - **Recovery**: retry a failed step, replan from the robot's current state, or run a safe fallback, configured from the launch file
 - **Human approval**: with `auto_execute:=false`, plans are shown first and run only when approved
 - **Configurable retries**: `RetryConfig` with exponential back-off for flaky LLM backends or rate-limited APIs
-- **Python and C++ support**: Python nodes use `LinguaMixin`; C++ controller nodes use the header-only `ros2_lingua_cpp` package, no compilation overhead
+- **Python and C++ support**: Python nodes use `LinguaMixin` and `LinguaActionServer`; C++ controller nodes get both from the header-only `ros2_lingua_cpp` package, no compilation overhead
 - **Multi-robot namespace support**: run multiple grounding + dispatcher stacks in the same ROS 2 graph, each scoped to its own robot namespace
 - **LLM-agnostic**: works with OpenAI, Anthropic Claude, local Ollama models, or any custom backend you implement
 - **Robot-agnostic**: works on any ROS 2 robot: mobile manipulators, wheeled AMRs, robotic arms, drones, AUVs, humanoids
@@ -134,7 +134,7 @@ Most LLM-to-robot integrations today are one-off scripts i.e. they hardcode topi
 
 **`ros2_lingua`** wraps the core in ROS 2 nodes and services i.e the `GroundingNode` exposes the engine as a service, the `DispatcherNode` executes plans on your robot, and `LinguaMixin` lets any Python node self-register its capabilities at boot.
 
-**`ros2_lingua_cpp`** is a header-only C++ package that brings the same capability registration to `rclcpp` nodes. Add one `#include`, inherit `LinguaMixin`, and your C++ controller can advertise its capabilities alongside Python nodes, with no runtime overhead.
+**`ros2_lingua_cpp`** is a header-only C++ package that brings the same capability registration and `LinguaActionServer` to `rclcpp` nodes. Inherit `LinguaMixin` and add a `LinguaActionServer`, and your C++ controller can advertise its capabilities alongside Python nodes and run them when the dispatcher calls, with no runtime overhead.
 
 **`ros2_lingua_mock`** is a fully functional simulation layer i.e mock robot nodes, a one-line CLI, a live web dashboard, and a launch file that starts the entire system in one command. Use it to explore the API without touching real hardware.
 
@@ -712,6 +712,64 @@ int main(int argc, char ** argv)
 
 Called before the node spins (as in the constructor), `register_capability()` and `update_state()` wait for a reply. Once it's spinning they send asynchronously, so they're safe in callbacks. The mixin also re-registers its capabilities when a grounding node restarts and asks for them. The fields of `lingua::Capability` and `lingua::CapabilityParameter` are in `include/ros2_lingua_cpp/capability.hpp`.
 
+### Step 3: Run your capabilities with `LinguaActionServer`
+
+`lingua::LinguaActionServer` is the C++ version of Python's `LinguaActionServer`. It serves the generic `LinguaAction` on `<node name>/lingua`, so the dispatcher can run your capabilities with no typed action and no `DispatchConfig`. Give it one handler per capability. It rejects goals for any other capability.
+
+```cpp
+#include <memory>
+#include <string>
+
+#include "rclcpp/rclcpp.hpp"
+#include "ros2_lingua_cpp/lingua_action_server.hpp"
+#include "ros2_lingua_cpp/lingua_mixin.hpp"
+
+class MyNavigationNode : public lingua::LinguaMixin<rclcpp::Node>
+{
+public:
+  MyNavigationNode()
+  : LinguaMixin("my_navigation_node")
+  {
+    // Start serving before registering, so no plan can reach the capability first
+    lingua_server_ = std::make_unique<lingua::LinguaActionServer>(
+      this, lingua::LinguaActionServer::Handlers{
+        {"navigate_to_location",
+          [this](const lingua::LinguaGoal & goal) {return navigate(goal);}},
+      });
+
+    lingua::Capability cap;
+    cap.name = "navigate_to_location";
+    cap.description = "Drives the robot to a named location.";
+    cap.ros_action = lingua_server_->action_name();  // "my_navigation_node/lingua"
+    // ... parameters, conditions and tags as in Step 2
+    register_capability(cap);
+  }
+
+private:
+  lingua::ActionResult navigate(const lingua::LinguaGoal & goal)
+  {
+    auto location = goal.parameters().at("location_name").get<std::string>();
+    while (!at(location)) {
+      if (goal.is_cancel_requested()) {  // plan cancelled or step timed out
+        return {false, "Stopped before " + location, {}, {"robot_is_moving"}};
+      }
+      goal.publish_feedback("Driving to " + location, progress());
+      step_towards(location);
+    }
+    // success, message, state tokens to set, state tokens to clear
+    return {true, "Arrived at " + location, {"robot_at_location"}, {"robot_is_moving"}};
+  }
+
+  // Declared last, so it is destroyed (and its running goals finished) first
+  std::unique_ptr<lingua::LinguaActionServer> lingua_server_;
+};
+```
+
+- **Each goal runs on its own thread**, not the executor's, so a long step doesn't block your node's other callbacks and a cancel request reaches it mid-step. Handlers for different goals can run at the same time, so protect any state they share.
+- **The goal's outcome follows the result:** `success` ends it SUCCEEDED, failure ends it ABORTED, and a goal the dispatcher cancelled ends CANCELED, whatever the handler returns.
+- **Bad input and exceptions abort the goal without crashing the node:** `parameters_json` that isn't a JSON object, or a handler that throws, aborts the goal with the error as its message.
+- **Destroying the server** makes `is_cancel_requested()` true for running handlers and waits for them to return.
+
 ---
 
 ## Reviewing Plans Before They Run
@@ -1018,6 +1076,8 @@ def make_recovery_planner(node, grounding):
 | `LinguaError` | exception | core | Base class for all errors |
 | `LinguaMixin` | mixin | ros2_lingua | Self-registration for ROS 2 nodes |
 | `LinguaActionServer` | mixin | ros2_lingua | Serve the generic `LinguaAction` from a Python node |
+| `lingua::LinguaMixin` | class template | ros2_lingua_cpp | Self-registration for C++ nodes |
+| `lingua::LinguaActionServer` | class | ros2_lingua_cpp | Serve the generic `LinguaAction` from a C++ node |
 | `DispatchConfig` | class | ros2_lingua | Map capabilities to your existing typed actions and services |
 | `DispatcherNode` | Node | ros2_lingua | Executes plans; configure it with parameters, a `dispatch_config_module`, or a subclass |
 
@@ -1044,7 +1104,7 @@ colcon test --packages-select ros2_lingua ros2_lingua_mock ros2_lingua_cpp
 colcon test-result --verbose
 ```
 
-These use the mock LLM backend, so no Ollama or API key is needed. They cover the grounding and dispatcher nodes end to end (plan delivery, `lingua/execute`, recovery, state), the mock robot stack, the CLI, the dashboard's plan tracker (needs Node.js, skipped without it) and the C++ bindings.
+These use the mock LLM backend, so no Ollama or API key is needed. They cover the grounding and dispatcher nodes end to end (plan delivery, `lingua/execute`, recovery, state), the mock robot stack, the CLI, the dashboard's plan tracker (needs Node.js, skipped without it) and the C++ bindings, including the dispatcher running steps on a C++ `LinguaActionServer`.
 
 ---
 
@@ -1147,8 +1207,9 @@ ros2_lingua/
 │   ├── include/
 │   │   └── ros2_lingua_cpp/
 │   │       ├── capability.hpp      # lingua::Capability, lingua::CapabilityParameter, Tags
+│   │       ├── lingua_action_server.hpp # lingua::LinguaActionServer: serve LinguaAction
 │   │       └── lingua_mixin.hpp    # lingua::LinguaMixin for rclcpp nodes
-│   ├── test/                       # gtests
+│   ├── test/                       # gtests, and an end-to-end test with the dispatcher
 │   ├── package.xml
 │   └── CMakeLists.txt
 │
@@ -1225,6 +1286,7 @@ If you use `ros2_lingua` in your research or build on it, please cite:
 - [x] **Capability tagging**: filter capabilities by category (locomotion, manipulation, etc.)
 - [x] **Web dashboard**: live visualization of capabilities, state, and execution plans
 - [x] **C++ bindings**: header-only `ros2_lingua_cpp` for capability registration from rclcpp nodes
+- [x] **C++ `LinguaActionServer`**: run capabilities from rclcpp nodes through the generic `LinguaAction`
 - [x] **Multi-robot namespace support**: independent grounding stacks per robot in one graph
 - [x] **Integration tests**: full ROS 2 pipeline testing with `launch_testing`
 - [ ] **Voice input**: Whisper integration for spoken instructions

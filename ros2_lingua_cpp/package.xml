@@ -5,8 +5,8 @@
   <version>0.2.0</version>
   <description>
     C++ header-only library for integrating ROS 2 C++ nodes with ros2_lingua.
-    Provides lingua::LinguaMixin and lingua::Capability — the C++ equivalents
-    of Python's LinguaMixin and Capability classes.
+    Provides lingua::LinguaMixin, lingua::Capability and lingua::LinguaActionServer —
+    the C++ equivalents of Python's LinguaMixin, Capability and LinguaActionServer.
   </description>
   <maintainer email="gpurahan@gmail.com">purahan</maintainer>
   <license>Apache-2.0</license>
@@ -18,6 +18,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <depend>rclcpp</depend>
+  <depend>rclcpp_action</depend>
   <depend>std_msgs</depend>
   <depend>ros2_lingua_interfaces</depend>
   <depend>nlohmann-json-dev</depend>
@@ -25,6 +26,10 @@
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
   <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>launch_testing_ament_cmake</test_depend>
+  <test_depend>launch_ros</test_depend>
+  <test_depend>action_msgs</test_depend>
+  <test_depend>ros2_lingua</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

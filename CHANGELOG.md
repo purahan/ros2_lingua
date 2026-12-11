@@ -7,6 +7,7 @@ All notable changes to ros2_lingua. The format follows [Keep a Changelog](https:
 ### Added
 
 - Structured output: the OpenAI, Anthropic and Ollama backends ask the provider for a reply that follows a JSON Schema of the plan, built from the registry (OpenAI Structured Outputs, Anthropic tool use, Ollama's `format`). If the provider rejects the schema, grounding falls back to plain JSON replies. Turn it off with `structured_output=False` on a backend or `GroundingEngine`, or the grounding node's `structured_output` parameter. Custom backends can opt in with `complete_structured()`. Adds `CapabilityRegistry.to_plan_schema()`, `offered_capabilities()`, `PlanSchema`, `build_plan_schema()` and `StructuredOutputError` ([#95](https://github.com/purahan/ros2_lingua/issues/95)).
+- `lingua::LinguaActionServer` in `ros2_lingua_cpp`: the C++ version of `LinguaActionServer`. It serves the generic `LinguaAction` on `<node name>/lingua` with one handler per capability, runs each goal off the executor, and ends a cancelled goal CANCELED. `ros2_lingua_cpp` now depends on `rclcpp_action` ([#96](https://github.com/purahan/ros2_lingua/issues/96)).
 
 ### Changed
 

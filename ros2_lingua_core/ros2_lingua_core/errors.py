@@ -48,6 +48,8 @@ class ErrorCode:
     CIRCULAR_DEPENDENCY = "circular_dependency"  # the prerequisite chain loops or is too deep
     OUT_OF_ORDER = "out_of_order"  # the plan produces a needed token too late
     INVALID_PLAN = "invalid_plan"  # malformed, or routed differently from the registry
+    PLAN_TOO_LONG = "plan_too_long"  # more steps than max_plan_steps
+    PLAN_TIMEOUT = "plan_timeout"  # ran longer than max_plan_duration_sec (dispatcher only)
     INTERNAL_ERROR = "internal_error"  # an unexpected exception
 
     ALL = frozenset(
@@ -62,6 +64,8 @@ class ErrorCode:
             CIRCULAR_DEPENDENCY,
             OUT_OF_ORDER,
             INVALID_PLAN,
+            PLAN_TOO_LONG,
+            PLAN_TIMEOUT,
             INTERNAL_ERROR,
         }
     )

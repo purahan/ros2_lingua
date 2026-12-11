@@ -744,9 +744,18 @@ ros2_lingua trusts every process on its ROS 2 graph. Anything that can reach the
 - any `ros_action`/`ros_service` the plan carries must match the registered one, so a hand-written plan can't route a step to some other server;
 - parameters must have the right types and stay within their limits, with defaults filled in.
 
-If anything fails, nothing runs: the plan ends `FAILED`, and the `/lingua/execute` result carries `error_code` (`unknown_capability`, `invalid_parameters` or `invalid_plan`). A capability the dispatcher hasn't heard of yet is waited for for up to 2 seconds. Grounding also checks preconditions, which the dispatcher can't: it doesn't own the state. The check can be turned off with the dispatcher's `verify_plans:=false` parameter, which logs a warning.
+If anything fails, nothing runs: the plan ends `FAILED`, and the `/lingua/execute` result carries `error_code` (`unknown_capability`, `invalid_parameters`, `invalid_plan`, or `plan_too_long` from the limits below). A capability the dispatcher hasn't heard of yet is waited for for up to 2 seconds. Grounding also checks preconditions, which the dispatcher can't: it doesn't own the state. The check can be turned off with the dispatcher's `verify_plans:=false` parameter, which logs a warning.
 
 This protects against malformed, edited, stale or hand-made plans. It doesn't stop a process that registers its own capability and then uses it.
+
+**Every plan is also bounded as a whole.** Each step already has a timeout, but a plan made of valid steps can still be far bigger than anything the robot should do in one go. Two limits apply to every plan, however it arrives:
+
+| Parameter | Default | When it's exceeded |
+|---|---|---|
+| `max_plan_steps` | `20` | The plan runs nothing and ends `FAILED` with `plan_too_long`. Auto-chained steps count, and a replan longer than the limit ends recovery. The grounding node takes the same parameter: it tells the LLM the limit and returns a longer plan as infeasible, so it isn't sent at all. |
+| `max_plan_duration_sec` | `600.0` | Timed from the first step. The running step is cancelled on the robot, the safe fallback runs if one is set (`recovery.safe_fallback`), and the plan ends `FAILED` with `plan_timeout`. |
+
+`0` turns either limit off. Both are launch arguments (`max_plan_steps:=30 max_plan_duration_sec:=1800.0`), which set `max_plan_steps` on the grounding node and the dispatcher together. Size them for the longest task your robot should do without a person stepping in.
 
 To limit who can reach the graph:
 
@@ -882,6 +891,8 @@ class MyBackend:
 | `circular_dependency` | The prerequisite chain loops, or is too deep |
 | `out_of_order` | The plan produces a token it needs only in a later step |
 | `invalid_plan` | (dispatcher) A plan is malformed, or routes a step differently from the registry |
+| `plan_too_long` | The plan has more steps than `max_plan_steps` (grounding node or dispatcher) |
+| `plan_timeout` | (dispatcher) The plan ran longer than `max_plan_duration_sec` |
 | `internal_error` | Something unexpected went wrong |
 
 The values are constants on `ErrorCode`. ROS callers get the same code in `GroundInstruction.Response.error_code` and in the plan JSON. When the dispatcher rejects a plan before running it, the `/lingua/execute` result's `error_code` uses the same values.
@@ -1222,6 +1233,7 @@ If you use `ros2_lingua` in your research or build on it, please cite:
 - [x] **Error recovery planner**: retry, replan and safe fallback on step failure, configurable from launch files
 - [x] **Plan-then-confirm**: review plans before the robot moves (`auto_execute:=false`)
 - [x] **Plan checks in the dispatcher**: every plan, however it arrives, is checked against the registry before it runs
+- [x] **Plan limits**: a maximum number of steps and a maximum running time for every plan
 
 ---
 

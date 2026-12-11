@@ -217,7 +217,7 @@ Rules:
 2. For each step, provide all required parameters. Use reasonable defaults for optional ones.
 3. If the instruction cannot be fulfilled with the available capabilities, set feasible to false.
 4. If multiple steps are needed, order them correctly based on their dependencies.
-"""
+{step_limit}"""
 
 # For backends without structured output: the format is described in the prompt.
 SYSTEM_PROMPT_TEMPLATE = (
@@ -273,6 +273,7 @@ class GroundingEngine:
         cache_ttl_sec: float = 0.0,
         cache_max_size: int = 128,
         structured_output: bool = True,
+        max_plan_steps: int = 0,
     ):
         """
         Args:
@@ -299,7 +300,15 @@ class GroundingEngine:
                              so the reply follows a JSON Schema built from the
                              registry. If the provider rejects the schema, the engine
                              falls back to complete() from then on. Default True.
+            max_plan_steps:  The most steps a plan may have, counting auto-chained
+                             ones. The LLM is told the limit, and a longer plan is
+                             returned infeasible (plan_too_long). 0 means no limit.
+                             Default 0.
         """
+        if isinstance(max_plan_steps, bool) or not isinstance(max_plan_steps, int):
+            raise TypeError("max_plan_steps must be an int")
+        if max_plan_steps < 0:
+            raise ValueError("max_plan_steps must be 0 (no limit) or positive")
         self._registry = registry
         self._backend = backend
         self._auto_chain = auto_chain
@@ -313,6 +322,7 @@ class GroundingEngine:
         self._validator = ParameterValidator() if validate_params else None
         # Turned off for good if the provider rejects the plan schema
         self._structured_output = structured_output
+        self._max_plan_steps = max_plan_steps
 
         # Cache: (instruction_hash, registry_hash) -> (ActionPlan, timestamp)
         self._plan_cache: OrderedDict[tuple[str, str], tuple[ActionPlan, float]] = OrderedDict()
@@ -442,6 +452,16 @@ class GroundingEngine:
                 if plan.feasible and self._auto_chain:
                     plan = self._apply_auto_chaining(plan, instruction)
 
+                if plan.feasible and 0 < self._max_plan_steps < len(plan.steps):
+                    return _infeasible(
+                        instruction,
+                        f"The plan has {len(plan.steps)} steps, more than the limit of "
+                        f"{self._max_plan_steps} (max_plan_steps).",
+                        ErrorCode.PLAN_TOO_LONG,
+                        steps=len(plan.steps),
+                        max_plan_steps=self._max_plan_steps,
+                    )
+
                 if cache_key is not None and plan.feasible:
                     try:
                         cached_plan = deepcopy(plan)
@@ -474,13 +494,19 @@ class GroundingEngine:
             return None
         return self._registry.to_plan_schema(tags=tag_filter)
 
-    @staticmethod
     def _messages(
-        instruction: str, capability_context: str, schema: PlanSchema | None
+        self, instruction: str, capability_context: str, schema: PlanSchema | None
     ) -> list[dict[str, str]]:
         template = SYSTEM_PROMPT_TEMPLATE if schema is None else STRUCTURED_SYSTEM_PROMPT_TEMPLATE
+        step_limit = ""
+        if self._max_plan_steps > 0:
+            step_limit = (
+                f"   Use at most {self._max_plan_steps} steps in total, including any steps\n"
+                "   needed to meet preconditions. If more are needed, set feasible to false.\n"
+            )
+        system = template.format(capability_context=capability_context, step_limit=step_limit)
         return [
-            {"role": "system", "content": template.format(capability_context=capability_context)},
+            {"role": "system", "content": system},
             {"role": "user", "content": instruction},
         ]
 

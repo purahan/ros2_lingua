@@ -76,6 +76,9 @@ class GroundingNode(Node):
         # Ask the LLM for schema-constrained replies where the backend supports it
         # (falls back to plain JSON replies if the provider rejects the schema)
         self.declare_parameter("structured_output", True)
+        # The most steps a plan may have, counting auto-chained ones; the LLM is
+        # told the limit. Keep it equal to the dispatcher's. 0 means no limit.
+        self.declare_parameter("max_plan_steps", 20)
         # Send feasible plans to the dispatcher straight away. When false, every
         # lingua/ground request is plan-only: plans run via lingua/execute.
         self.declare_parameter("auto_execute", True)
@@ -155,6 +158,7 @@ class GroundingNode(Node):
         auto_chain = self.get_parameter("auto_chain").value
         cache_ttl_sec = self.get_parameter("cache_ttl_sec").value
         structured_output = self.get_parameter("structured_output").value
+        max_plan_steps = self.get_parameter("max_plan_steps").value
 
         # Read API key from environment — never expose via ROS 2 param server
         api_key = os.environ.get("LINGUA_LLM_API_KEY", "")
@@ -188,6 +192,7 @@ class GroundingNode(Node):
             auto_chain=auto_chain,
             cache_ttl_sec=cache_ttl_sec,
             structured_output=structured_output,
+            max_plan_steps=max_plan_steps,
         )
 
     def _handle_register(self, request, response):

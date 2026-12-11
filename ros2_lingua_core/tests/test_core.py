@@ -585,7 +585,7 @@ class TestErrorModel:
     def test_every_code_is_listed(self):
         codes = {v for k, v in vars(ErrorCode).items() if k.isupper() and k != "ALL"}
         assert codes == ErrorCode.ALL
-        assert len(codes) == 11
+        assert len(codes) == 13
 
     def test_dispatch_errors_are_deprecated(self):
         import ros2_lingua_core
@@ -989,6 +989,76 @@ class TestGroundingEngine:
         # stabilize_robot should have been auto-inserted
         assert "stabilize_robot" in names
         assert names.index("stabilize_robot") < names.index("navigate_to_location")
+
+
+class TestPlanStepLimit:
+    """GroundingEngine(max_plan_steps=...) (issue #104)."""
+
+    @staticmethod
+    def _reply(*names):
+        return json.dumps(
+            {
+                "feasible": True,
+                "reason": "",
+                "steps": [
+                    {
+                        "capability_name": name,
+                        "parameters": {"location_name": "table"}
+                        if name == "navigate_to_location"
+                        else {},
+                    }
+                    for name in names
+                ],
+            }
+        )
+
+    def test_plan_within_the_limit_is_unchanged(self, registry):
+        backend = MockBackend(self._reply("stabilize_robot", "navigate_to_location"))
+        plan = GroundingEngine(registry, backend, auto_chain=False, max_plan_steps=2).ground("go")
+        assert plan.feasible
+        assert len(plan.steps) == 2
+
+    def test_longer_plan_is_infeasible(self, registry):
+        backend = MockBackend(self._reply(*["stabilize_robot"] * 3))
+        plan = GroundingEngine(registry, backend, auto_chain=False, max_plan_steps=2).ground("go")
+        assert not plan.feasible
+        assert plan.steps == []
+        assert plan.error_code == ErrorCode.PLAN_TOO_LONG
+        assert plan.error_details == {"steps": 3, "max_plan_steps": 2}
+        assert "3 steps" in plan.reason and "limit of 2" in plan.reason
+        with pytest.raises(InfeasibleError, match="max_plan_steps"):
+            plan.raise_if_infeasible()
+
+    def test_auto_chained_steps_count(self, registry):
+        # One step from the LLM, plus stabilize_robot inserted to meet its precondition
+        backend = MockBackend(self._reply("navigate_to_location"))
+        plan = GroundingEngine(registry, backend, auto_chain=True, max_plan_steps=1).ground("go")
+        assert plan.error_code == ErrorCode.PLAN_TOO_LONG
+        assert plan.error_details["steps"] == 2
+
+    def test_llm_is_told_the_limit(self, registry):
+        backend = MockBackend(self._reply("stabilize_robot"))
+        GroundingEngine(registry, backend, auto_chain=False, max_plan_steps=7).ground("go")
+        system = backend.last_messages[0]["content"]
+        assert "Use at most 7 steps in total" in system
+
+    def test_structured_prompt_is_told_the_limit_too(self, registry):
+        backend = MockBackend(self._reply("stabilize_robot"), structured=True)
+        GroundingEngine(registry, backend, auto_chain=False, max_plan_steps=7).ground("go")
+        assert backend.last_schema is not None
+        assert "Use at most 7 steps in total" in backend.last_messages[0]["content"]
+
+    def test_zero_means_no_limit(self, registry):
+        backend = MockBackend(self._reply(*["stabilize_robot"] * 30))
+        plan = GroundingEngine(registry, backend, auto_chain=False).ground("go")
+        assert plan.feasible
+        assert len(plan.steps) == 30
+        assert "Use at most" not in backend.last_messages[0]["content"]
+
+    @pytest.mark.parametrize("bad", [-1, 2.5, True, "3"])
+    def test_invalid_limit_is_rejected(self, registry, bad):
+        with pytest.raises((TypeError, ValueError)):
+            GroundingEngine(registry, MockBackend(""), max_plan_steps=bad)
 
 
 class TestAutoChainValidation:

@@ -7,10 +7,12 @@ All notable changes to ros2_lingua. The format follows [Keep a Changelog](https:
 ### Added
 
 - Structured output: the OpenAI, Anthropic and Ollama backends ask the provider for a reply that follows a JSON Schema of the plan, built from the registry (OpenAI Structured Outputs, Anthropic tool use, Ollama's `format`). If the provider rejects the schema, grounding falls back to plain JSON replies. Turn it off with `structured_output=False` on a backend or `GroundingEngine`, or the grounding node's `structured_output` parameter. Custom backends can opt in with `complete_structured()`. Adds `CapabilityRegistry.to_plan_schema()`, `offered_capabilities()`, `PlanSchema`, `build_plan_schema()` and `StructuredOutputError` ([#95](https://github.com/purahan/ros2_lingua/issues/95)).
+- Limits on a whole plan: `max_plan_steps` (default 20) and `max_plan_duration_sec` (default 600) on the dispatcher, and `max_plan_steps` on the grounding node and `GroundingEngine`. A longer plan runs nothing (`plan_too_long`); a plan that runs out of time has its step cancelled on the robot, runs the safe fallback if one is set, and fails (`plan_timeout`). `0` turns either limit off; both are launch arguments. Adds `ErrorCode.PLAN_TOO_LONG` and `ErrorCode.PLAN_TIMEOUT` ([#104](https://github.com/purahan/ros2_lingua/issues/104)).
 - `lingua::LinguaActionServer` in `ros2_lingua_cpp`: the C++ version of `LinguaActionServer`. It serves the generic `LinguaAction` on `<node name>/lingua` with one handler per capability, runs each goal off the executor, and ends a cancelled goal CANCELED. `ros2_lingua_cpp` now depends on `rclcpp_action` ([#96](https://github.com/purahan/ros2_lingua/issues/96)).
 
 ### Changed
 
+- **Plans are now limited by default** to 20 steps and 600 seconds, through the grounding node and the dispatcher. If your robot runs longer plans, raise `max_plan_steps` and `max_plan_duration_sec`, or set them to `0` to turn the limits off. `GroundingEngine` used on its own is unchanged: its `max_plan_steps` defaults to `0` ([#104](https://github.com/purahan/ros2_lingua/issues/104)).
 - With structured output, the LLM can only name capabilities offered by the tag filter (the prompt already said so); before, a reply naming a registered capability outside the filter was accepted ([#95](https://github.com/purahan/ros2_lingua/issues/95)).
 
 ### Fixed

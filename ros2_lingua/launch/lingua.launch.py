@@ -57,6 +57,21 @@ def generate_launch_description():
         "supports it. Falls back to plain JSON replies if the provider rejects the schema.",
     )
 
+    max_plan_steps_arg = DeclareLaunchArgument(
+        "max_plan_steps",
+        default_value="20",
+        description="The most steps a plan may have, counting auto-chained ones. Longer plans "
+        "are infeasible when grounded and rejected by the dispatcher. 0 means no limit.",
+    )
+
+    max_plan_duration_sec_arg = DeclareLaunchArgument(
+        "max_plan_duration_sec",
+        default_value="600.0",
+        description="The longest a plan may run, in seconds. When it runs out the dispatcher "
+        "cancels the running step, runs the safe fallback if one is set, and fails the plan. "
+        "0 means no limit.",
+    )
+
     allow_demo_mode_arg = DeclareLaunchArgument(
         "allow_demo_mode",
         default_value="False",
@@ -100,6 +115,9 @@ def generate_launch_description():
                 "auto_chain": LaunchConfiguration("auto_chain"),
                 "cache_ttl_sec": LaunchConfiguration("cache_ttl_sec"),
                 "structured_output": LaunchConfiguration("structured_output"),
+                "max_plan_steps": ParameterValue(
+                    LaunchConfiguration("max_plan_steps"), value_type=int
+                ),
                 "auto_execute": LaunchConfiguration("auto_execute"),
             }
         ],
@@ -114,6 +132,12 @@ def generate_launch_description():
         parameters=[
             {
                 "allow_demo_mode": LaunchConfiguration("allow_demo_mode"),
+                "max_plan_steps": ParameterValue(
+                    LaunchConfiguration("max_plan_steps"), value_type=int
+                ),
+                "max_plan_duration_sec": ParameterValue(
+                    LaunchConfiguration("max_plan_duration_sec"), value_type=float
+                ),
                 "recovery.enabled": LaunchConfiguration("recovery"),
                 "recovery.safe_fallback": ParameterValue(
                     LaunchConfiguration("safe_fallback"), value_type=str
@@ -135,6 +159,8 @@ def generate_launch_description():
             auto_chain_arg,
             cache_ttl_sec_arg,
             structured_output_arg,
+            max_plan_steps_arg,
+            max_plan_duration_sec_arg,
             allow_demo_mode_arg,
             recovery_arg,
             safe_fallback_arg,

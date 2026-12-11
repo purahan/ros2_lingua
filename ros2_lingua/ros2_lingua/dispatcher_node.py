@@ -148,6 +148,15 @@ class DispatcherNode(Node):
                                   the registry, valid parameters. Replanned steps
                                   and the safe fallback are checked too. A plan
                                   that fails runs nothing. Default: True.
+        max_plan_steps (int):     The most steps a plan may have. A longer plan,
+                                  or a replan longer than this, runs nothing and
+                                  fails with plan_too_long. 0 means no limit.
+                                  Default: 20.
+        max_plan_duration_sec (float): The longest a plan may run, from its first
+                                  step. When it runs out, the running step is
+                                  cancelled on the robot, the safe fallback runs
+                                  if one is set, and the plan fails with
+                                  plan_timeout. 0 means no limit. Default: 600.0.
         dispatch_config_module (str): Python module to load a DispatchConfig
                                   and/or RecoveryPlanner from, e.g.
                                   "my_robot.lingua_config". It may define
@@ -183,6 +192,9 @@ class DispatcherNode(Node):
         self.declare_parameter("allow_demo_mode", False)
         # Check every plan against the registry before running it
         self.declare_parameter("verify_plans", True)
+        # Bounds on a whole plan (0 = no limit)
+        self.declare_parameter("max_plan_steps", 20)
+        self.declare_parameter("max_plan_duration_sec", 600.0)
         self.declare_parameter("dispatch_config_module", "")
         self.declare_parameter("recovery.enabled", False)
         self.declare_parameter("recovery.max_retries", 2)
@@ -194,6 +206,8 @@ class DispatcherNode(Node):
         self._step_timeout = self.get_parameter("step_timeout_sec").value
         self._allow_demo_mode = self.get_parameter("allow_demo_mode").value
         self._verify_plans = self.get_parameter("verify_plans").value
+        self._max_plan_steps = self.get_parameter("max_plan_steps").value
+        self._max_plan_duration = self.get_parameter("max_plan_duration_sec").value
         self._validator = ParameterValidator()
         self._dispatch_config = dispatch_config
         self._recovery_planner = recovery_planner
@@ -275,6 +289,10 @@ class DispatcherNode(Node):
         self._active_job: _PlanJob | None = None
         self._plan_active = False
         self._cancel_reason = ""
+        # True when the cancel was max_plan_duration_sec running out
+        self._plan_timed_out = False
+        # Fires when the running plan's time budget runs out (worker thread only)
+        self._plan_timer: threading.Timer | None = None
         self._plan_ready = threading.Event()
         self._cancel_event = threading.Event()
         self._shutdown_event = threading.Event()
@@ -289,6 +307,10 @@ class DispatcherNode(Node):
         )
 
         try:
+            if self._max_plan_steps < 0:
+                raise ValueError("max_plan_steps must be 0 (no limit) or positive")
+            if self._max_plan_duration < 0:
+                raise ValueError("max_plan_duration_sec must be 0 (no limit) or positive")
             replan_timeout = self.get_parameter("recovery.replan_timeout_sec").value
             if not replan_timeout > 0:
                 raise ValueError("recovery.replan_timeout_sec must be positive")
@@ -416,10 +438,9 @@ class DispatcherNode(Node):
         self._shutdown_event.set()
         with self._plan_lock:
             pending, self._pending_job = self._pending_job, None
-            self._cancel_reason = "Dispatcher shutting down"
+            self._request_cancel("Dispatcher shutting down")
         if pending is not None:
             pending.finish(False, "Dispatcher shutting down")
-        self._cancel_event.set()
         self._plan_ready.set()
         self._worker.join(timeout=CANCEL_TIMEOUT_SEC + 1.0)
         self._execute_server.destroy()
@@ -459,11 +480,16 @@ class DispatcherNode(Node):
             replaced, self._pending_job = self._pending_job, job
             if self._plan_active:
                 self.get_logger().info("New plan received. Cancelling current running plan...")
-                self._cancel_reason = f"Preempted by plan {job.plan_id}"
-                self._cancel_event.set()
+                self._request_cancel(f"Preempted by plan {job.plan_id}")
         self._plan_ready.set()
         if replaced is not None:
             replaced.finish(False, f"Preempted by plan {job.plan_id} before it started")
+
+    def _request_cancel(self, reason: str, timed_out: bool = False) -> None:
+        """Stop the running plan; the latest reason wins. Call with _plan_lock held."""
+        self._cancel_reason = reason
+        self._plan_timed_out = timed_out
+        self._cancel_event.set()
 
     def _handle_plan(self, msg: String):
         job, error = self._make_job(msg.data)
@@ -478,8 +504,7 @@ class DispatcherNode(Node):
         with self._plan_lock:
             pending, self._pending_job = self._pending_job, None
             if self._plan_active:
-                self._cancel_reason = "Cancelled via lingua/cancel"
-                self._cancel_event.set()
+                self._request_cancel("Cancelled via lingua/cancel")
         if pending is not None:
             pending.finish(False, "Cancelled via lingua/cancel before it started")
         return response
@@ -525,8 +550,7 @@ class DispatcherNode(Node):
             if self._pending_job is not None and self._pending_job.goal_handle is goal_handle:
                 pending, self._pending_job = self._pending_job, None
             elif self._active_job is not None and self._active_job.goal_handle is goal_handle:
-                self._cancel_reason = "Goal cancelled"
-                self._cancel_event.set()
+                self._request_cancel("Goal cancelled")
         if pending is not None:
             pending.finish(False, "Goal cancelled before it started")
         return CancelResponse.ACCEPT
@@ -550,6 +574,7 @@ class DispatcherNode(Node):
                     continue
                 self._cancel_event.clear()
                 self._cancel_reason = ""
+                self._plan_timed_out = False
                 self._plan_active = True
                 self._active_job = job
             outcome = (False, "Plan execution did not finish", -1)
@@ -564,15 +589,46 @@ class DispatcherNode(Node):
                     message=outcome[1],
                 )
             finally:
+                if self._plan_timer is not None:
+                    self._plan_timer.cancel()
+                    self._plan_timer = None
                 with self._plan_lock:
                     self._plan_active = False
                     self._active_job = None
                 job.finish(*outcome)
 
+    def _start_plan_clock(self) -> None:
+        """Start the running plan's max_plan_duration_sec budget."""
+        if self._max_plan_duration <= 0:
+            return
+        timer = threading.Timer(
+            self._max_plan_duration, self._plan_duration_exceeded, args=(self._active_job,)
+        )
+        timer.daemon = True
+        self._plan_timer = timer
+        timer.start()
+
+    def _plan_duration_exceeded(self, job) -> None:
+        """Timer callback: cancel the plan the budget was started for, if it still runs."""
+        with self._plan_lock:
+            if job is None or self._active_job is not job or self._cancel_event.is_set():
+                return
+            self._request_cancel(
+                f"Plan exceeded max_plan_duration_sec ({self._max_plan_duration:g} s)",
+                timed_out=True,
+            )
+        self.get_logger().error(
+            f"Plan {job.plan_id} exceeded max_plan_duration_sec "
+            f"({self._max_plan_duration:g} s). Cancelling it."
+        )
+
     def _cancelled(self, i: int, total: int, cap_name: str, instruction: str, during: bool):
         """Report a cancelled plan; returns the plan outcome."""
         with self._plan_lock:
             reason = self._cancel_reason or "Cancelled"
+            timed_out = self._plan_timed_out
+        if timed_out:
+            return self._plan_timed_out_outcome(i, cap_name if during else "", reason, instruction)
         where = "during" if during else "before"
         self.get_logger().warn(f"Plan cancelled {where} step {i + 1}/{total}: {reason}")
         self._publish_status(
@@ -583,6 +639,61 @@ class DispatcherNode(Node):
             message=reason,
         )
         return False, reason, -1
+
+    def _plan_timed_out_outcome(self, i: int, cap_name: str, reason: str, instruction: str):
+        """
+        End a plan whose max_plan_duration_sec ran out: its step has been
+        cancelled on the robot. Run the safe fallback, if one is set, then
+        report FAILED with plan_timeout. Returns the plan outcome.
+        """
+        message = (
+            f"{reason} during step {i + 1} '{cap_name}'"
+            if cap_name
+            else (f"{reason} before step {i + 1}")
+        )
+        self.get_logger().error(message)
+        if self._active_job is not None:
+            self._active_job.error_code = ErrorCode.PLAN_TIMEOUT
+
+        if self._recovery_planner is not None and self._recovery_planner.config.safe_fallback:
+            with self._plan_lock:
+                # Only if nothing else (a newer plan, a cancel) has stopped it since
+                run_fallback = self._plan_timed_out
+                if run_fallback:
+                    self._cancel_event.clear()
+            if run_fallback:
+                message += f"; {self._run_safe_fallback(i, instruction)}"
+
+        self._publish_status(
+            "FAILED", step=cap_name, instruction=instruction, step_index=i, message=message
+        )
+        return False, message, i
+
+    def _run_safe_fallback(self, step_index: int, instruction: str) -> str:
+        """
+        Check and run the recovery planner's safe fallback. Returns what
+        happened, to append to the plan's failure message.
+        """
+        fallback_name = self._recovery_planner.config.safe_fallback
+        fallback_params = self._recovery_planner.config.safe_fallback_params
+        self.get_logger().warn(f"Recovery: executing fallback '{fallback_name}'")
+        fallback, problem = self._check_plan_steps(
+            [{"capability_name": fallback_name, "parameters": fallback_params}]
+        )
+        if problem:
+            self.get_logger().error(f"Fallback '{fallback_name}' was not run: {problem[0]}")
+            return f"fallback '{fallback_name}' was not run: {problem[0]}"
+        fallback_params = fallback[0]["parameters"]
+        self._publish_status(
+            "FALLBACK", step=fallback_name, instruction=instruction, step_index=step_index
+        )
+        fb_success, fb_set, fb_clear = self._execute_step(fallback_name, fallback_params)
+        if (fb_set or fb_clear) and not self._cancel_event.is_set():
+            self._update_state(fb_set, fb_clear)
+        if not fb_success:
+            self.get_logger().error(f"Fallback '{fallback_name}' also failed.")
+            return f"ran fallback '{fallback_name}', which also failed"
+        return f"ran fallback '{fallback_name}'"
 
     def _load_routes(self, steps: list) -> None:
         """Remember the routing that plan steps carry (from the GroundingNode)."""
@@ -653,9 +764,19 @@ class DispatcherNode(Node):
         must match the registered ros_action/ros_service, and its parameters
         must pass ParameterValidator (types, required, minimum/maximum/enum).
 
+        A plan longer than max_plan_steps is rejected first, even with
+        verify_plans off.
+
         Returns (checked_steps, None) with parameters normalised (defaults
         filled in, types coerced), or (None, (message, error_code, index)).
         """
+        if 0 < self._max_plan_steps < len(steps):
+            return None, (
+                f"Plan rejected: it has {len(steps)} steps, more than max_plan_steps "
+                f"({self._max_plan_steps})",
+                ErrorCode.PLAN_TOO_LONG,
+                -1,
+            )
         if not self._verify_plans:
             return steps, None
         checked = []
@@ -732,6 +853,7 @@ class DispatcherNode(Node):
         steps, problem = self._check_plan_steps(steps)
         if problem:
             return self._reject_plan(problem, instruction)
+        self._start_plan_clock()
 
         # Reset recovery planner state for this new plan
         if self._recovery_planner:
@@ -835,6 +957,8 @@ class DispatcherNode(Node):
                     s.to_dict() if hasattr(s, "to_dict") else s for s in decision.new_plan.steps
                 ]
                 new_steps, problem = self._check_plan_steps(new_steps)
+                if self._cancel_event.is_set():
+                    return self._cancelled(i, len(steps), cap_name, instruction, during=True)
                 if problem:
                     return self._reject_plan(problem, instruction, status="RECOVERY_FAILED")
                 steps = new_steps
@@ -843,37 +967,7 @@ class DispatcherNode(Node):
                 continue
 
             elif decision.strategy == "fallback":
-                fallback_name = self._recovery_planner.config.safe_fallback
-                fallback_params = self._recovery_planner.config.safe_fallback_params
-                self.get_logger().warn(f"Recovery: executing fallback '{fallback_name}'")
-                fallback, problem = self._check_plan_steps(
-                    [{"capability_name": fallback_name, "parameters": fallback_params}]
-                )
-                if problem:
-                    message = (
-                        f"Step '{cap_name}' failed; fallback '{fallback_name}' was not run: "
-                        f"{problem[0]}"
-                    )
-                    self.get_logger().error(message)
-                    self._publish_status(
-                        "RECOVERY_FAILED",
-                        step=cap_name,
-                        instruction=instruction,
-                        step_index=i,
-                        message=message,
-                    )
-                    return False, message, i
-                fallback_params = fallback[0]["parameters"]
-                self._publish_status(
-                    "FALLBACK", step=fallback_name, instruction=instruction, step_index=i
-                )
-                fb_success, fb_set, fb_clear = self._execute_step(fallback_name, fallback_params)
-                if (fb_set or fb_clear) and not self._cancel_event.is_set():
-                    self._update_state(fb_set, fb_clear)
-                message = f"Step '{cap_name}' failed; ran fallback '{fallback_name}'"
-                if not fb_success:
-                    self.get_logger().error(f"Fallback '{fallback_name}' also failed.")
-                    message += ", which also failed"
+                message = f"Step '{cap_name}' failed; {self._run_safe_fallback(i, instruction)}"
                 self._publish_status(
                     "RECOVERY_FAILED",
                     step=cap_name,

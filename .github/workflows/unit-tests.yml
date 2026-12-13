@@ -40,7 +40,7 @@ jobs:
       - name: Run unit tests with coverage
         run: |
           cd ros2_lingua_core
-          python -m pytest tests/test_core.py -v \
+          python -m pytest tests/ -v \
             --tb=short \
             --strict-markers \
             --cov=ros2_lingua_core \
@@ -48,6 +48,14 @@ jobs:
             --cov-report=xml:coverage.xml \
             --cov-fail-under=73
           # Target: raise this to 80 incrementally as test coverage grows
+
+      # Keeps the grounding evaluation runnable: the mock backend replies with
+      # each case's expected plan, so every case must pass. No network, no ROS.
+      # Run from ros2_lingua_core/: at the repository root, the ros2_lingua_core/
+      # folder would shadow the editable install as a namespace package.
+      - name: Grounding evaluation (mock backend)
+        working-directory: ros2_lingua_core
+        run: python -m ros2_lingua_core.eval --backend mock --quiet --fail-under 100
 
       - name: Upload coverage report
         if: matrix.python-version == '3.11'

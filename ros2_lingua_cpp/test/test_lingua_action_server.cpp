@@ -63,9 +63,20 @@ public:
       this, lingua::LinguaActionServer::Handlers{
         {"echo", [this](const lingua::LinguaGoal & goal) {
             calls++;
-            goal.publish_feedback("echoing", 0.5f);
             return lingua::ActionResult{
               true, goal.parameters().dump(), {"echoed"}, {"not_echoed"}};
+          }},
+        // rclcpp_action drops feedback that arrives before the client has
+        // processed the goal response, so one message right away can be
+        // lost. Keep publishing until the test has seen it.
+        {"feedback", [this](const lingua::LinguaGoal & goal) {
+            calls++;
+            auto deadline = std::chrono::steady_clock::now() + 5s;
+            while (!feedback_seen && std::chrono::steady_clock::now() < deadline) {
+              goal.publish_feedback("working", 0.5f);
+              std::this_thread::sleep_for(20ms);
+            }
+            return lingua::ActionResult{true, "done", {}, {}};
           }},
         {"fail", [this](const lingua::LinguaGoal &) {
             calls++;
@@ -97,6 +108,7 @@ public:
   std::atomic<int> calls{0};
   std::atomic<bool> waiting{false};
   std::atomic<bool> saw_cancel{false};
+  std::atomic<bool> feedback_seen{false};
 
 private:
   std::unique_ptr<lingua::LinguaActionServer> server_;
@@ -211,7 +223,7 @@ TEST_F(LinguaActionServerTest, RejectsUnknownCapability)
   EXPECT_EQ(server->calls, 0);
 }
 
-TEST_F(LinguaActionServerTest, SucceedsWithParametersStateAndFeedback)
+TEST_F(LinguaActionServerTest, SucceedsWithParametersAndState)
 {
   auto handle = client->send("echo", R"({"location_name": "kitchen", "speed": 0.5})");
   ASSERT_NE(handle, nullptr);
@@ -224,9 +236,19 @@ TEST_F(LinguaActionServerTest, SucceedsWithParametersStateAndFeedback)
   EXPECT_DOUBLE_EQ(echoed["speed"].get<double>(), 0.5);
   EXPECT_EQ(wrapped.result->state_set, std::vector<std::string>{"echoed"});
   EXPECT_EQ(wrapped.result->state_clear, std::vector<std::string>{"not_echoed"});
-  EXPECT_TRUE(
-    wait_until(
-      [&]() {return client->feedback() == std::vector<std::string>{"echoing"};}, 2000ms));
+}
+
+TEST_F(LinguaActionServerTest, PublishesFeedback)
+{
+  auto handle = client->send("feedback", "{}");
+  ASSERT_NE(handle, nullptr);
+  EXPECT_TRUE(wait_until([&]() {return !client->feedback().empty();}, 3000ms));
+  server->feedback_seen = true;
+  auto wrapped = client->result(handle);
+  EXPECT_EQ(wrapped.code, rclcpp_action::ResultCode::SUCCEEDED);
+  for (const auto & status : client->feedback()) {
+    EXPECT_EQ(status, "working");
+  }
 }
 
 TEST_F(LinguaActionServerTest, EmptyParametersJsonIsAnEmptyObject)

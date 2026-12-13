@@ -1000,11 +1000,14 @@ Execution failures aren't exceptions: the dispatcher reports them on `/lingua/ex
 The unit tests use `MockBackend`, so they check the code, not how well a model grounds instructions. `ros2_lingua_core.eval` does that: it runs a set of instructions for the mock robot through `GroundingEngine` with a real backend and scores the plans. Use it to see whether a model works with ros2_lingua, or whether a prompt or schema change made grounding better or worse. It needs no ROS and no robot.
 
 ```bash
-pip install -e "ros2_lingua_core[eval,ollama]"     # PyYAML, plus the backend's SDK
+cd ros2_lingua_core
+pip install -e ".[eval,ollama]"     # PyYAML, plus the backend's SDK
 
 python3 -m ros2_lingua_core.eval --backend ollama --model llama3.1
 LINGUA_LLM_API_KEY=sk-... python3 -m ros2_lingua_core.eval --backend openai --model gpt-4o --json results.json
 ```
+
+Run it from `ros2_lingua_core/` or anywhere outside the repository. At the repository root, Python finds the `ros2_lingua_core/` folder before an editable install and the import fails. A ROS workspace install (`source install/setup.bash`) works from anywhere.
 
 `--backend` is `openai`, `anthropic`, `ollama` or `mock`. The API key comes from `LINGUA_LLM_API_KEY`, or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. `--case ID` and `--category NAME` run a subset (both repeatable), `--no-structured-output` asks for plain JSON replies, `--json PATH` saves every plan and the summary, and `--fail-under PERCENT` exits with status 1 below a pass rate. Real backends cost money and give different answers from run to run, so they are never run in CI.
 

@@ -51,7 +51,10 @@ jobs:
 
       # Keeps the grounding evaluation runnable: the mock backend replies with
       # each case's expected plan, so every case must pass. No network, no ROS.
+      # Run from ros2_lingua_core/: at the repository root, the ros2_lingua_core/
+      # folder would shadow the editable install as a namespace package.
       - name: Grounding evaluation (mock backend)
+        working-directory: ros2_lingua_core
         run: python -m ros2_lingua_core.eval --backend mock --quiet --fail-under 100
 
       - name: Upload coverage report

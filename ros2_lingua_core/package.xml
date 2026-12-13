@@ -11,6 +11,9 @@
 
   <buildtool_depend>python3-setuptools</buildtool_depend>
 
+  <!-- Loads the grounding evaluation cases (python -m ros2_lingua_core.eval) -->
+  <exec_depend>python3-yaml</exec_depend>
+
   <test_depend>python3-pytest</test_depend>
 
   <export>

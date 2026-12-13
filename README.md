@@ -53,6 +53,7 @@ User: "go pick up the bottle from the table"
 - [Reviewing Plans Before They Run](#reviewing-plans-before-they-run)
 - [Multi-Robot Support](#multi-robot-support)
 - [LLM Backends](#llm-backends)
+- [Evaluating Grounding](#evaluating-grounding)
 - [Recovery When a Step Fails](#recovery-when-a-step-fails)
 - [Error Handling](#error-handling)
 - [ROS 2 API Reference](#ros-2-api-reference)
@@ -994,6 +995,71 @@ Execution failures aren't exceptions: the dispatcher reports them on `/lingua/ex
 
 ---
 
+## Evaluating Grounding
+
+The unit tests use `MockBackend`, so they check the code, not how well a model grounds instructions. `ros2_lingua_core.eval` does that: it runs a set of instructions for the mock robot through `GroundingEngine` with a real backend and scores the plans. Use it to see whether a model works with ros2_lingua, or whether a prompt or schema change made grounding better or worse. It needs no ROS and no robot.
+
+```bash
+pip install -e "ros2_lingua_core[eval,ollama]"     # PyYAML, plus the backend's SDK
+
+python3 -m ros2_lingua_core.eval --backend ollama --model llama3.1
+LINGUA_LLM_API_KEY=sk-... python3 -m ros2_lingua_core.eval --backend openai --model gpt-4o --json results.json
+```
+
+`--backend` is `openai`, `anthropic`, `ollama` or `mock`. The API key comes from `LINGUA_LLM_API_KEY`, or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`. `--case ID` and `--category NAME` run a subset (both repeatable), `--no-structured-output` asks for plain JSON replies, `--json PATH` saves every plan and the summary, and `--fail-under PERCENT` exits with status 1 below a pass rate. Real backends cost money and give different answers from run to run, so they are never run in CI.
+
+Each case is an instruction, the robot's state when it is given, and either the plan grounding should return after auto-chaining or "rejected". The cases ([`cases.yaml`](ros2_lingua_core/ros2_lingua_core/eval/cases.yaml)) use the mock robot's capabilities, copied into [`robot.py`](ros2_lingua_core/ros2_lingua_core/eval/robot.py) so no ROS is needed; a unit test fails if the copy and `ros2_lingua_mock` drift apart. They are grouped into categories:
+
+| Category | What it checks |
+|---|---|
+| `simple` | One-step commands, including a parameter the instruction decides ("at full speed") |
+| `multi_step` | Several steps in the right order |
+| `paraphrase` | The same commands in other words ("head over to", "grab that") |
+| `precondition` | Steps the engine adds or the LLM must order: balancing first, going to the right surface before placing |
+| `unknown_target` | Places and objects the robot doesn't know, which must be rejected |
+| `impossible` | Requests no capability can carry out, which must be rejected |
+
+How a run is scored:
+
+- A case **passes** if the plan has exactly the expected capabilities in order (auto-chained steps included) and every parameter the case lists; parameters it doesn't list aren't checked. A case can list several equally right plans (`return_to_home`, or `navigate_to_location` to `home`). For a case that must be rejected, any rejection passes, unless the case names the `error_code`s it accepts.
+- A failed grounding (`invalid_llm_response`, `llm_error`, `internal_error`) is wrong for every case: it isn't a rejection.
+- The summary gives the pass rate, **exact-plan accuracy** (feasible cases that got the right plan), **rejection accuracy**, **feasibility accuracy** (feasible or not, judged right), the **invalid-response rate**, the **hallucination rate** (plans naming a capability that doesn't exist; the engine rejects them, so they still pass on cases that must be rejected) and the mean and median latency per instruction.
+
+The engine runs with the grounding node's defaults: auto-chaining, parameter checks, malformed-reply retries and `max_plan_steps` 20.
+
+To add a case, append it to `cases.yaml`:
+
+```yaml
+  - id: bring-cup-table-to-shelf          # unique
+    category: multi_step
+    instruction: Bring the cup from the table to the shelf
+    state: [arm_is_free, object_in_view]  # optional; this is the default
+    # tags: [navigation]                  # optional tag filter
+    expect:
+      plan:                               # after auto-chaining
+        - stabilize_robot
+        - navigate_to_location: {location_name: table}
+        - pick_up_object: {object_name: cup}
+        - navigate_to_location: {location_name: shelf}
+        - place_object: {surface_name: shelf}
+```
+
+Other forms are `expect: {any_of: [plan, plan, ...]}` and `expect: {feasible: false}` (optionally with `error_codes: [...]`). For free text, such as the message of `say`, write `"*"`: present, with any value. Give each case one clearly right answer; if an instruction is ambiguous, rewrite it.
+
+Then run `python3 -m ros2_lingua_core.eval --backend mock`. The mock backend replies with each case's expected plan (or with the case's `mock_reply`), so every case must pass: it checks that the expected plan gets through the engine, not a model. CI runs it on every pull request.
+
+### Results
+
+One run per model, with structured output on. Results vary from run to run, so treat small differences as noise.
+
+| Date | Model | Backend | Passed | Exact plan | Rejection | Feasibility | Invalid replies | Mean latency |
+|---|---|---|---|---|---|---|---|---|
+| 2026-12-13 | llama3.1 8B (Q4_K_M) | Ollama 0.19.0 | 26/54 (48%) | 60% | 14% | 76% | 0% | 7.8 s |
+
+llama3.1 8B always replies with a valid plan, but it rarely rejects an instruction: it sends the robot to the nearest known place for an unknown one ("go to the garage" goes to the door), and adds steps the current state already covers. Add a row when you run another model: the date, the exact model and version, and the summary.
+
+---
+
 ## Recovery When a Step Fails
 
 By default a failed step ends the plan. Turn on recovery and the dispatcher tries, in order: **retry** the step, **replan** from the robot's current state, run a **safe fallback** capability, then give up.
@@ -1091,7 +1157,7 @@ The core library tests have no ROS 2 dependency and run with plain pytest:
 
 ```bash
 cd ros2_lingua_core
-python3 -m pytest tests/test_core.py -v
+python3 -m pytest tests/ -v
 ```
 
 Over 200 tests cover the capability schema and parameter limits, the registry and tag filtering, backward chaining, the grounding engine and its error codes, retries, recovery and hallucination protection. They run in a few seconds.
@@ -1183,9 +1249,11 @@ ros2_lingua/
 │   │   ├── validator.py            # ParameterValidator: types, required fields, limits
 │   │   ├── recovery.py             # RecoveryPlanner, RecoveryConfig
 │   │   ├── backends.py             # OpenAI, Anthropic, Ollama, Mock, RetryConfig
-│   │   └── errors.py               # ErrorCode and the LinguaError hierarchy
+│   │   ├── errors.py               # ErrorCode and the LinguaError hierarchy
+│   │   └── eval/                   # Grounding evaluation: cases.yaml, runner, mock robot
 │   ├── tests/
-│   │   └── test_core.py            # Unit tests, no ROS required
+│   │   ├── test_core.py            # Unit tests, no ROS required
+│   │   └── test_eval.py            # Tests for the evaluation runner and cases
 │   ├── package.xml
 │   └── setup.py
 │
@@ -1296,6 +1364,7 @@ If you use `ros2_lingua` in your research or build on it, please cite:
 - [x] **Plan-then-confirm**: review plans before the robot moves (`auto_execute:=false`)
 - [x] **Plan checks in the dispatcher**: every plan, however it arrives, is checked against the registry before it runs
 - [x] **Plan limits**: a maximum number of steps and a maximum running time for every plan
+- [x] **Grounding evaluation**: a versioned set of instructions and a runner that scores any backend
 
 ---
 

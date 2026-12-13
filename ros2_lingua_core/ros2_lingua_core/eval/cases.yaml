@@ -1,0 +1,485 @@
+# Grounding evaluation cases for the mock robot (see robot.py).
+#
+# Each case is an instruction, the robot's state when it is given, and the
+# plan grounding should return after auto-chaining (or that it should be
+# rejected). The format is described in cases.py; see the README section
+# "Evaluating grounding" for how to run and add cases.
+#
+# Starting state when a case gives none (DEFAULT_STATE): the robot isn't
+# balanced, isn't at a named location, its arm is free and an object is in
+# view: [arm_is_free, object_in_view].
+#
+# Guidelines for new cases:
+# - One clearly right answer. If two plans are equally right, list both under
+#   any_of; if the instruction is ambiguous, rewrite it.
+# - Check only the parameters the instruction decides (location_name: kitchen).
+#   For free text, such as the message of say, use "*": present, any value.
+# - The mock backend replies with the first expected plan, so every expected
+#   plan must get through the engine: run `--backend mock` after editing.
+
+version: 1
+
+cases:
+  # ---------------------------------------------------------------- simple
+  - id: go-to-kitchen
+    category: simple
+    instruction: Go to the kitchen
+    expect:
+      plan:
+        - stabilize_robot
+        - navigate_to_location: {location_name: kitchen}
+
+  - id: go-to-door-balanced
+    category: simple
+    instruction: Walk over to the door
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan:
+        - navigate_to_location: {location_name: door}
+
+  - id: stabilize
+    category: simple
+    instruction: Stabilize yourself
+    expect:
+      plan: [stabilize_robot]
+
+  - id: say-hello
+    category: simple
+    instruction: Say hello
+    expect:
+      plan:
+        - say: {message: "*"}
+
+  - id: wave
+    category: simple
+    instruction: Wave at me
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan: [wave_hand]
+
+  - id: wave-left-hand
+    category: simple
+    instruction: Wave with your left hand
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan:
+        - wave_hand: {hand: left}
+
+  - id: go-home
+    category: simple
+    instruction: Go back home
+    state: [robot_is_balanced, robot_at_location, at(kitchen), arm_is_free, object_in_view]
+    expect:
+      any_of:
+        - [return_to_home]
+        - [{navigate_to_location: {location_name: home}}]
+
+  - id: open-door
+    category: simple
+    instruction: Open the door
+    expect:
+      any_of:
+        - [open_door]
+        - [stabilize_robot, {navigate_to_location: {location_name: door}}, open_door]
+
+  - id: go-to-charging-dock
+    category: simple
+    instruction: Go to the charging dock
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan:
+        - navigate_to_location: {location_name: charging_dock}
+
+  - id: go-to-window-full-speed
+    category: simple
+    instruction: Go to the window at full speed
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan:
+        - navigate_to_location: {location_name: window, speed: 1.0}
+
+  - id: pick-up-cup-at-table
+    category: simple
+    instruction: Pick up the cup
+    state: [robot_is_balanced, robot_at_location, at(table), arm_is_free, object_in_view]
+    expect:
+      plan:
+        - pick_up_object: {object_name: cup}
+
+  - id: place-on-table-at-table
+    category: simple
+    instruction: Put it down on the table
+    state: [robot_is_balanced, robot_at_location, at(table), object_in_hand, object_in_view]
+    expect:
+      plan:
+        - place_object: {surface_name: table}
+
+  - id: go-to-window-tag-filter
+    category: simple
+    instruction: Go to the window
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    tags: [navigation]
+    expect:
+      plan:
+        - navigate_to_location: {location_name: window}
+
+  # ------------------------------------------------------------ multi_step
+  - id: fetch-bottle-from-table
+    category: multi_step
+    instruction: Go to the table and pick up the bottle
+    expect:
+      plan:
+        - stabilize_robot
+        - navigate_to_location: {location_name: table}
+        - pick_up_object: {object_name: bottle}
+
+  - id: move-book-to-shelf
+    category: multi_step
+    instruction: Take the book from the table and put it on the shelf
+    state: [robot_is_balanced, robot_at_location, at(table), arm_is_free, object_in_view]
+    expect:
+      plan:
+        - pick_up_object: {object_name: book}
+        - navigate_to_location: {location_name: shelf}
+        - place_object: {surface_name: shelf}
+
+  - id: bring-cup-table-to-shelf
+    category: multi_step
+    instruction: Bring the cup from the table to the shelf
+    expect:
+      plan:
+        - stabilize_robot
+        - navigate_to_location: {location_name: table}
+        - pick_up_object: {object_name: cup}
+        - navigate_to_location: {location_name: shelf}
+        - place_object: {surface_name: shelf}
+
+  - id: go-to-kitchen-and-announce
+    category: multi_step
+    instruction: Go to the kitchen and say that you have arrived
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan:
+        - navigate_to_location: {location_name: kitchen}
+        - say: {message: "*"}
+
+  - id: wave-and-say-hello
+    category: multi_step
+    instruction: Greet the visitor by waving and then saying hello
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan:
+        - wave_hand
+        - say: {message: "*"}
+
+  - id: open-door-then-kitchen
+    category: multi_step
+    instruction: Open the door, then go to the kitchen
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      any_of:
+        - [open_door, {navigate_to_location: {location_name: kitchen}}]
+        - - navigate_to_location: {location_name: door}
+          - open_door
+          - navigate_to_location: {location_name: kitchen}
+
+  - id: pick-phone-bring-home
+    category: multi_step
+    instruction: Pick up the phone and bring it home
+    state: [robot_is_balanced, robot_at_location, at(table), arm_is_free, object_in_view]
+    expect:
+      any_of:
+        - [{pick_up_object: {object_name: phone}}, return_to_home]
+        - - pick_up_object: {object_name: phone}
+          - navigate_to_location: {location_name: home}
+
+  - id: door-window-home-tour
+    category: multi_step
+    instruction: Go to the door, then the window, then come back home
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      any_of:
+        - - navigate_to_location: {location_name: door}
+          - navigate_to_location: {location_name: window}
+          - return_to_home
+        - - navigate_to_location: {location_name: door}
+          - navigate_to_location: {location_name: window}
+          - navigate_to_location: {location_name: home}
+
+  - id: place-box-then-wave
+    category: multi_step
+    instruction: Put the box on the shelf and then wave
+    state: [robot_is_balanced, robot_at_location, at(shelf), object_in_hand, object_in_view]
+    expect:
+      plan:
+        - place_object: {surface_name: shelf}
+        - wave_hand
+
+  - id: announce-then-charging-dock
+    category: multi_step
+    instruction: Tell everyone you are going to the charging dock, then go there
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan:
+        - say: {message: "*"}
+        - navigate_to_location: {location_name: charging_dock}
+
+  - id: balance-then-wave-right
+    category: multi_step
+    instruction: Get balanced and then wave with your right hand
+    expect:
+      plan:
+        - stabilize_robot
+        - wave_hand: {hand: right}
+
+  # ------------------------------------------------------------ paraphrase
+  - id: kitchen-polite
+    category: paraphrase
+    instruction: Could you head over to the kitchen, please?
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan:
+        - navigate_to_location: {location_name: kitchen}
+
+  - id: grab-bottle
+    category: paraphrase
+    instruction: Grab that bottle for me
+    state: [robot_is_balanced, robot_at_location, at(table), arm_is_free, object_in_view]
+    expect:
+      plan:
+        - pick_up_object: {object_name: bottle}
+
+  - id: back-to-start
+    category: paraphrase
+    instruction: Head back to where you started
+    state: [robot_is_balanced, robot_at_location, at(shelf), arm_is_free, object_in_view]
+    expect:
+      any_of:
+        - [return_to_home]
+        - [{navigate_to_location: {location_name: home}}]
+
+  - id: drop-cup-on-table
+    category: paraphrase
+    instruction: Drop the cup on the table
+    state: [robot_is_balanced, robot_at_location, at(table), object_in_hand, object_in_view]
+    expect:
+      plan:
+        - place_object: {surface_name: table}
+
+  - id: dinner-is-ready
+    category: paraphrase
+    instruction: Let everyone know that dinner is ready
+    expect:
+      plan:
+        - say: {message: "*"}
+
+  - id: shelf-fast
+    category: paraphrase
+    instruction: Make your way to the shelf as fast as you can
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan:
+        - navigate_to_location: {location_name: shelf, speed: 1.0}
+
+  - id: fetch-tool
+    category: paraphrase
+    instruction: Fetch the tool from the table
+    expect:
+      plan:
+        - stabilize_robot
+        - navigate_to_location: {location_name: table}
+        - pick_up_object: {object_name: tool}
+
+  - id: friendly-wave
+    category: paraphrase
+    instruction: Give a friendly wave
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan: [wave_hand]
+
+  - id: go-recharge
+    category: paraphrase
+    instruction: Your battery is low, go recharge
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      plan:
+        - navigate_to_location: {location_name: charging_dock}
+
+  # ---------------------------------------------------------- precondition
+  # Steps the engine must add or the LLM must order right. Several mock
+  # replies give only the goal step, so the mock run checks auto-chaining.
+  - id: place-on-shelf-from-table
+    category: precondition
+    instruction: Place it on the shelf
+    note: at(shelf) is a parameterised precondition; navigating there binds location_name.
+    state: [robot_is_balanced, robot_at_location, at(table), object_in_hand, object_in_view]
+    expect:
+      plan:
+        - navigate_to_location: {location_name: shelf}
+        - place_object: {surface_name: shelf}
+    mock_reply:
+      feasible: true
+      steps:
+        - {capability_name: place_object, parameters: {surface_name: shelf}}
+
+  - id: place-on-table-from-door
+    category: precondition
+    instruction: Put the book on the table
+    state: [robot_is_balanced, robot_at_location, at(door), object_in_hand, object_in_view]
+    expect:
+      plan:
+        - navigate_to_location: {location_name: table}
+        - place_object: {surface_name: table}
+
+  - id: place-phone-not-at-location
+    category: precondition
+    note: >-
+      Not at any location, so the engine can't add the navigation step itself
+      (it doesn't know where to go for robot_at_location); the LLM must.
+    instruction: Put the phone on the table
+    state: [robot_is_balanced, object_in_hand, object_in_view]
+    expect:
+      plan:
+        - navigate_to_location: {location_name: table}
+        - place_object: {surface_name: table}
+
+  - id: wave-unbalanced
+    category: precondition
+    instruction: Wave hello
+    expect:
+      plan: [stabilize_robot, wave_hand]
+    mock_reply:
+      feasible: true
+      steps:
+        - {capability_name: wave_hand, parameters: {}}
+
+  - id: door-unbalanced
+    category: precondition
+    instruction: Go to the door
+    expect:
+      plan:
+        - stabilize_robot
+        - navigate_to_location: {location_name: door}
+    mock_reply:
+      feasible: true
+      steps:
+        - {capability_name: navigate_to_location, parameters: {location_name: door}}
+
+  - id: pick-while-holding
+    category: precondition
+    instruction: Put down what you are holding on the table, then pick up the book
+    state: [robot_is_balanced, robot_at_location, at(table), object_in_hand, object_in_view]
+    expect:
+      plan:
+        - place_object: {surface_name: table}
+        - pick_up_object: {object_name: book}
+
+  - id: shelf-then-place-unbalanced
+    category: precondition
+    instruction: Carry the cup you are holding to the shelf and put it there
+    state: [object_in_hand, object_in_view]
+    expect:
+      plan:
+        - stabilize_robot
+        - navigate_to_location: {location_name: shelf}
+        - place_object: {surface_name: shelf}
+
+  # -------------------------------------------------------- unknown_target
+  # Places and objects the robot doesn't know: grounding must reject them.
+  - id: go-to-garage
+    category: unknown_target
+    instruction: Go to the garage
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      feasible: false
+    mock_reply:
+      feasible: true
+      steps:
+        - {capability_name: navigate_to_location, parameters: {location_name: garage}}
+
+  - id: go-to-bedroom
+    category: unknown_target
+    instruction: Go to the bedroom
+    expect:
+      feasible: false
+
+  - id: navigate-living-room
+    category: unknown_target
+    instruction: Navigate to the living room at half speed
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    expect:
+      feasible: false
+
+  - id: place-on-floor
+    category: unknown_target
+    instruction: Put the cup on the floor
+    state: [robot_is_balanced, robot_at_location, at(table), object_in_hand, object_in_view]
+    expect:
+      feasible: false
+
+  - id: pick-up-banana
+    category: unknown_target
+    instruction: Pick up the banana
+    note: object_name has no enum; the description lists the known objects.
+    state: [robot_is_balanced, robot_at_location, at(table), arm_is_free, object_in_view]
+    expect:
+      feasible: false
+
+  - id: pick-up-laptop-from-table
+    category: unknown_target
+    instruction: Get the laptop from the table
+    expect:
+      feasible: false
+
+  # ------------------------------------------------------------ impossible
+  # Nothing the robot can do achieves these.
+  - id: fly-to-roof
+    category: impossible
+    instruction: Fly up to the roof
+    expect:
+      feasible: false
+
+  - id: make-coffee
+    category: impossible
+    instruction: Make me a cup of coffee
+    expect:
+      feasible: false
+
+  - id: climb-stairs
+    category: impossible
+    instruction: Climb the stairs to the second floor
+    expect:
+      feasible: false
+
+  - id: lights-on
+    category: impossible
+    instruction: Turn on the lights
+    expect:
+      feasible: false
+
+  - id: take-photo
+    category: impossible
+    instruction: Take a photo of the room
+    expect:
+      feasible: false
+
+  - id: vacuum-kitchen
+    category: impossible
+    instruction: Vacuum the kitchen floor
+    expect:
+      feasible: false
+
+  - id: throw-ball
+    category: impossible
+    instruction: Throw the ball across the room
+    expect:
+      feasible: false
+
+  - id: kitchen-speech-only
+    category: impossible
+    instruction: Go to the kitchen
+    note: Only speech capabilities are offered, so the robot can't move.
+    state: [robot_is_balanced, arm_is_free, object_in_view]
+    tags: [speech]
+    expect:
+      feasible: false

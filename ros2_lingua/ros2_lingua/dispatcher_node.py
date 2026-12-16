@@ -48,11 +48,9 @@ Failure handling:
 """
 
 import contextlib
-import importlib
 import json
 import threading
 import time
-import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -67,15 +65,18 @@ from rclpy.task import Future
 from std_msgs.msg import String
 from std_srvs.srv import Empty
 
-from ros2_lingua.dispatch_config import DispatchConfig
+from ros2_lingua.dispatcher.config import load_config_module, planner_from_parameters
+from ros2_lingua.dispatcher.plan_check import (
+    check_plan_steps,
+    effects_from_capability,
+    parse_plan,
+    plan_routes,
+    step_effects,
+)
 from ros2_lingua.remote_grounding import RemoteGrounding
 from ros2_lingua_core import (
-    Capability,
-    CapabilityRegistry,
     ErrorCode,
-    ParameterValidationError,
     ParameterValidator,
-    RecoveryConfig,
     RecoveryPlanner,
     tokens,
 )
@@ -358,63 +359,17 @@ class DispatcherNode(Node):
     def _load_config_module(
         self, module_path: str, explicit_config: bool, explicit_planner: bool
     ) -> None:
-        try:
-            module = importlib.import_module(module_path)
-        except Exception as e:
-            raise RuntimeError(f"dispatch_config_module: cannot import '{module_path}': {e}") from e
-
-        make_config = getattr(module, "make_dispatch_config", None)
-        make_planner = getattr(module, "make_recovery_planner", None)
-        if not callable(make_config) and not callable(make_planner):
-            raise RuntimeError(
-                f"dispatch_config_module '{module_path}' defines neither "
-                "make_dispatch_config(node) nor make_recovery_planner(node, grounding)."
-            )
-
-        if callable(make_config) and not explicit_config:
-            config = make_config(self)
-            if not isinstance(config, DispatchConfig):
-                raise RuntimeError(
-                    f"{module_path}.make_dispatch_config() returned "
-                    f"{type(config).__name__}, not a DispatchConfig."
-                )
-            self.set_dispatch_config(config)
-
-        if callable(make_planner) and not explicit_planner:
-            planner = make_planner(self, self.remote_grounding)
-            if not isinstance(planner, RecoveryPlanner):
-                raise RuntimeError(
-                    f"{module_path}.make_recovery_planner() returned "
-                    f"{type(planner).__name__}, not a RecoveryPlanner."
-                )
-            self.set_recovery_planner(planner)
+        load_config_module(
+            module_path,
+            self,
+            self.remote_grounding,
+            set_config=None if explicit_config else self.set_dispatch_config,
+            set_planner=None if explicit_planner else self.set_recovery_planner,
+        )
 
     def _planner_from_parameters(self) -> RecoveryPlanner:
-        def param(name):
-            return self.get_parameter(f"recovery.{name}").value
-
-        max_retries = param("max_retries")
-        max_replans = param("max_replans")
-        if max_retries < 0 or max_replans < 0:
-            raise ValueError("recovery.max_retries and recovery.max_replans must be >= 0")
-        try:
-            fallback_params = json.loads(param("safe_fallback_params"))
-        except json.JSONDecodeError as e:
-            raise ValueError(f"recovery.safe_fallback_params is not valid JSON: {e}") from e
-        if not isinstance(fallback_params, dict):
-            raise ValueError("recovery.safe_fallback_params must be a JSON object")
-
-        config = RecoveryConfig(
-            max_retries=max_retries,
-            enable_replan=param("enable_replan"),
-            safe_fallback=param("safe_fallback").strip() or None,
-            safe_fallback_params=fallback_params,
-            max_replans=max_replans,
-        )
-        return RecoveryPlanner(
-            config,
-            grounding_engine=self.remote_grounding,
-            registry=self.remote_grounding,
+        return planner_from_parameters(
+            lambda name: self.get_parameter(f"recovery.{name}").value, self.remote_grounding
         )
 
     def set_dispatch_config(self, dispatch_config) -> None:
@@ -463,15 +418,9 @@ class DispatcherNode(Node):
 
     def _make_job(self, plan_json: str, goal_handle=None) -> tuple:
         """Parse a plan into a job. Returns (job, None) or (None, error)."""
-        try:
-            plan_data = json.loads(plan_json)
-        except json.JSONDecodeError as e:
-            return None, f"Invalid plan JSON: {e}"
-        if not isinstance(plan_data, dict) or not isinstance(plan_data.get("steps", []), list):
-            return None, "Invalid plan: expected an object with a 'steps' list"
-        plan_id = plan_data.get("plan_id")
-        if not isinstance(plan_id, str) or not plan_id:
-            plan_data["plan_id"] = uuid.uuid4().hex
+        plan_data, error = parse_plan(plan_json)
+        if plan_data is None:
+            return None, error
         return _PlanJob(plan=plan_data, goal_handle=goal_handle), None
 
     def _submit(self, job: _PlanJob) -> None:
@@ -697,23 +646,12 @@ class DispatcherNode(Node):
 
     def _load_routes(self, steps: list) -> None:
         """Remember the routing that plan steps carry (from the GroundingNode)."""
-        for step in steps:
-            if not isinstance(step, dict) or not ("ros_action" in step or "ros_service" in step):
-                continue
-            name = step.get("capability_name")
-            route = {
-                "ros_action": step.get("ros_action"),
-                "ros_service": step.get("ros_service"),
-            }
-            valid = isinstance(name, str) and all(
-                v is None or isinstance(v, str) for v in (route["ros_action"], route["ros_service"])
+        routes, invalid = plan_routes(steps)
+        for name in invalid:
+            self.get_logger().warn(
+                f"Ignoring invalid routing in plan step '{name}'; using the capability cache."
             )
-            if not valid:
-                self.get_logger().warn(
-                    f"Ignoring invalid routing in plan step '{name}'; using the capability cache."
-                )
-                continue
-            self._plan_routes[name] = route
+        self._plan_routes.update(routes)
 
     @staticmethod
     def _step_effects(step: dict) -> tuple | None:
@@ -721,13 +659,7 @@ class DispatcherNode(Node):
         A plan step's own (postconditions, delete_conditions), filled in by
         the GroundingNode; None if the step doesn't carry valid ones.
         """
-        post = step.get("postconditions")
-        deletes = step.get("delete_conditions", [])
-        if not isinstance(post, list) or not isinstance(deletes, list):
-            return None
-        if not all(isinstance(t, str) for t in post + deletes):
-            return None
-        return list(post), list(deletes)
+        return step_effects(step)
 
     def _effects_from_cache(self, capability_name: str, parameters: dict) -> tuple:
         """
@@ -738,12 +670,10 @@ class DispatcherNode(Node):
         data = self._capability_map.get(capability_name)
         if not data:
             return [], []
-        try:
-            capability = Capability.from_dict(data)
-        except (KeyError, TypeError, ValueError) as e:
-            self.get_logger().warn(f"Cached capability '{capability_name}' is unreadable: {e}")
-            return [], []
-        return CapabilityRegistry.effects(capability, parameters)
+        effects, error = effects_from_capability(data, parameters)
+        if error is not None:
+            self.get_logger().warn(f"Cached capability '{capability_name}' is unreadable: {error}")
+        return effects
 
     def _wait_for_capability(self, name: str) -> dict | None:
         """The registry copy's entry for name, waiting briefly for the broadcast."""
@@ -758,66 +688,18 @@ class DispatcherNode(Node):
 
     def _check_plan_steps(self, steps: list) -> tuple:
         """
-        Check steps against the registry before any of them runs (issue #6).
-
-        Each step must name a registered capability, any routing it carries
-        must match the registered ros_action/ros_service, and its parameters
-        must pass ParameterValidator (types, required, minimum/maximum/enum).
-
-        A plan longer than max_plan_steps is rejected first, even with
-        verify_plans off.
-
-        Returns (checked_steps, None) with parameters normalised (defaults
-        filled in, types coerced), or (None, (message, error_code, index)).
+        Check steps against the registry before any of them runs; see
+        plan_check.check_plan_steps. Waits briefly for capabilities missing
+        from the broadcast. Returns (checked_steps, None) or
+        (None, (message, error_code, index)).
         """
-        if 0 < self._max_plan_steps < len(steps):
-            return None, (
-                f"Plan rejected: it has {len(steps)} steps, more than max_plan_steps "
-                f"({self._max_plan_steps})",
-                ErrorCode.PLAN_TOO_LONG,
-                -1,
-            )
-        if not self._verify_plans:
-            return steps, None
-        checked = []
-        for index, step in enumerate(steps):
-
-            def reject(message, code, index=index):
-                return None, (f"Plan rejected at step {index + 1}: {message}", code, index)
-
-            if not isinstance(step, dict):
-                return reject("not an object", ErrorCode.INVALID_PLAN)
-            name = step.get("capability_name")
-            params = step.get("parameters", {})
-            if not isinstance(name, str) or not name:
-                return reject("no capability_name", ErrorCode.INVALID_PLAN)
-            if not isinstance(params, dict):
-                return reject(f"'{name}' parameters must be an object", ErrorCode.INVALID_PLAN)
-
-            data = self._wait_for_capability(name)
-            if data is None:
-                return reject(
-                    f"'{name}' is not a registered capability", ErrorCode.UNKNOWN_CAPABILITY
-                )
-            try:
-                capability = Capability.from_dict(data)
-            except (KeyError, TypeError, ValueError) as e:
-                return reject(f"registered '{name}' is unreadable: {e}", ErrorCode.INTERNAL_ERROR)
-
-            for field_name in ("ros_action", "ros_service"):
-                if field_name in step and step[field_name] != getattr(capability, field_name):
-                    return reject(
-                        f"'{name}' is routed to {field_name} {step[field_name]!r}, but it is "
-                        f"registered with {getattr(capability, field_name)!r}",
-                        ErrorCode.INVALID_PLAN,
-                    )
-
-            try:
-                normalised = self._validator.validate(capability, params)
-            except ParameterValidationError as e:
-                return reject(str(e), ErrorCode.INVALID_PARAMETERS)
-            checked.append(dict(step, parameters=normalised))
-        return checked, None
+        return check_plan_steps(
+            steps,
+            self._wait_for_capability,
+            self._validator,
+            self._max_plan_steps,
+            self._verify_plans,
+        )
 
     def _reject_plan(self, problem: tuple, instruction: str, status: str = "FAILED") -> tuple:
         """Report a plan (or part of one) the registry check rejected; nothing ran."""

@@ -51,8 +51,6 @@ import contextlib
 import json
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Any
 
 import rclpy
 from action_msgs.msg import GoalStatus
@@ -73,6 +71,7 @@ from ros2_lingua.dispatcher.plan_check import (
     plan_routes,
     step_effects,
 )
+from ros2_lingua.dispatcher.plan_queue import PlanJob, PlanQueue
 from ros2_lingua.remote_grounding import RemoteGrounding
 from ros2_lingua_core import (
     ErrorCode,
@@ -107,30 +106,8 @@ CAPABILITIES_QOS = QoSProfile(
 )
 
 
-@dataclass
-class _PlanJob:
-    """A plan waiting for, or in, execution, and its outcome once finished."""
-
-    plan: dict
-    goal_handle: Any = None  # set when the plan came from lingua/execute
-    finished: Future | None = None  # completed by finish(), for lingua/execute to await
-    done: threading.Event = field(default_factory=threading.Event)
-    success: bool = False
-    message: str = ""
-    failed_step_index: int = -1
-    error_code: str = ""  # set when the plan is rejected before it runs
-
-    @property
-    def plan_id(self) -> str:
-        return self.plan["plan_id"]
-
-    def finish(self, success: bool, message: str, failed_step_index: int = -1) -> None:
-        self.success = success
-        self.message = message
-        self.failed_step_index = failed_step_index
-        self.done.set()
-        if self.finished is not None:
-            self.finished.set_result(True)
+# The name the node used before the queue moved to dispatcher.plan_queue
+_PlanJob = PlanJob
 
 
 class DispatcherNode(Node):
@@ -282,21 +259,11 @@ class DispatcherNode(Node):
         self._plan_cleared: set[str] = set()
 
         # --- Plan worker ---
-        # _pending_job holds the newest plan not yet started (latest wins).
-        # _active_job is the running one. _cancel_event is set to stop it,
-        # with _cancel_reason saying why.
-        self._plan_lock = threading.Lock()
-        self._pending_job: _PlanJob | None = None
-        self._active_job: _PlanJob | None = None
-        self._plan_active = False
-        self._cancel_reason = ""
-        # True when the cancel was max_plan_duration_sec running out
-        self._plan_timed_out = False
-        # Fires when the running plan's time budget runs out (worker thread only)
-        self._plan_timer: threading.Timer | None = None
-        self._plan_ready = threading.Event()
-        self._cancel_event = threading.Event()
-        self._shutdown_event = threading.Event()
+        # The queue holds the newest plan not yet started (latest wins) and the
+        # running one; _cancel_event is set to stop it (see dispatcher.plan_queue).
+        self._plans = PlanQueue()
+        self._cancel_event = self._plans.cancel_event
+        self._shutdown_event = self._plans.shutdown_event
         self._worker = threading.Thread(
             target=self._worker_loop, name="lingua_plan_worker", daemon=True
         )
@@ -390,16 +357,22 @@ class DispatcherNode(Node):
 
     def destroy_node(self):
         """Stop the plan worker before tearing down the node."""
-        self._shutdown_event.set()
-        with self._plan_lock:
-            pending, self._pending_job = self._pending_job, None
-            self._request_cancel("Dispatcher shutting down")
+        pending = self._plans.shutdown("Dispatcher shutting down")
         if pending is not None:
             pending.finish(False, "Dispatcher shutting down")
-        self._plan_ready.set()
         self._worker.join(timeout=CANCEL_TIMEOUT_SEC + 1.0)
         self._execute_server.destroy()
         super().destroy_node()
+
+    @property
+    def _active_job(self) -> PlanJob | None:
+        """The running plan, if any."""
+        return self._plans.active
+
+    @property
+    def _plan_timer(self) -> threading.Timer | None:
+        """The running plan's max_plan_duration_sec timer, if one is set."""
+        return self._plans.timer
 
     # ------------------------------------------------------------------
     # Capability cache
@@ -423,22 +396,13 @@ class DispatcherNode(Node):
             return None, error
         return _PlanJob(plan=plan_data, goal_handle=goal_handle), None
 
-    def _submit(self, job: _PlanJob) -> None:
+    def _submit(self, job: PlanJob) -> None:
         """Queue a plan to run next, preempting the running plan."""
-        with self._plan_lock:
-            replaced, self._pending_job = self._pending_job, job
-            if self._plan_active:
-                self.get_logger().info("New plan received. Cancelling current running plan...")
-                self._request_cancel(f"Preempted by plan {job.plan_id}")
-        self._plan_ready.set()
+        replaced, preempted = self._plans.submit(job)
+        if preempted:
+            self.get_logger().info("New plan received. Cancelling current running plan...")
         if replaced is not None:
             replaced.finish(False, f"Preempted by plan {job.plan_id} before it started")
-
-    def _request_cancel(self, reason: str, timed_out: bool = False) -> None:
-        """Stop the running plan; the latest reason wins. Call with _plan_lock held."""
-        self._cancel_reason = reason
-        self._plan_timed_out = timed_out
-        self._cancel_event.set()
 
     def _handle_plan(self, msg: String):
         job, error = self._make_job(msg.data)
@@ -450,10 +414,7 @@ class DispatcherNode(Node):
     def _handle_cancel(self, request, response):
         """Service callback to cancel the running plan and any queued plan."""
         self.get_logger().warn("Cancellation requested via lingua/cancel service.")
-        with self._plan_lock:
-            pending, self._pending_job = self._pending_job, None
-            if self._plan_active:
-                self._request_cancel("Cancelled via lingua/cancel")
+        pending = self._plans.cancel_all("Cancelled via lingua/cancel")
         if pending is not None:
             pending.finish(False, "Cancelled via lingua/cancel before it started")
         return response
@@ -494,12 +455,7 @@ class DispatcherNode(Node):
 
     def _handle_execute_cancel(self, goal_handle):
         """lingua/execute cancel request: stop that goal's plan, queued or running."""
-        with self._plan_lock:
-            pending = None
-            if self._pending_job is not None and self._pending_job.goal_handle is goal_handle:
-                pending, self._pending_job = self._pending_job, None
-            elif self._active_job is not None and self._active_job.goal_handle is goal_handle:
-                self._request_cancel("Goal cancelled")
+        pending = self._plans.cancel_goal(goal_handle, "Goal cancelled")
         if pending is not None:
             pending.finish(False, "Goal cancelled before it started")
         return CancelResponse.ACCEPT
@@ -510,22 +466,9 @@ class DispatcherNode(Node):
 
     def _worker_loop(self):
         while not self._shutdown_event.is_set():
-            if not self._plan_ready.wait(timeout=0.2):
+            job = self._plans.take_next(timeout=0.2)
+            if job is None:
                 continue
-            with self._plan_lock:
-                job = self._pending_job
-                self._pending_job = None
-                self._plan_ready.clear()
-                if job is None:
-                    continue
-                if self._shutdown_event.is_set():
-                    job.finish(False, "Dispatcher shutting down")
-                    continue
-                self._cancel_event.clear()
-                self._cancel_reason = ""
-                self._plan_timed_out = False
-                self._plan_active = True
-                self._active_job = job
             outcome = (False, "Plan execution did not finish", -1)
             try:
                 outcome = self._execute_plan(job.plan)
@@ -538,34 +481,18 @@ class DispatcherNode(Node):
                     message=outcome[1],
                 )
             finally:
-                if self._plan_timer is not None:
-                    self._plan_timer.cancel()
-                    self._plan_timer = None
-                with self._plan_lock:
-                    self._plan_active = False
-                    self._active_job = None
+                self._plans.finish_active()
                 job.finish(*outcome)
 
     def _start_plan_clock(self) -> None:
         """Start the running plan's max_plan_duration_sec budget."""
-        if self._max_plan_duration <= 0:
-            return
-        timer = threading.Timer(
-            self._max_plan_duration, self._plan_duration_exceeded, args=(self._active_job,)
-        )
-        timer.daemon = True
-        self._plan_timer = timer
-        timer.start()
+        self._plans.start_clock(self._max_plan_duration, self._plan_duration_exceeded)
 
     def _plan_duration_exceeded(self, job) -> None:
         """Timer callback: cancel the plan the budget was started for, if it still runs."""
-        with self._plan_lock:
-            if job is None or self._active_job is not job or self._cancel_event.is_set():
-                return
-            self._request_cancel(
-                f"Plan exceeded max_plan_duration_sec ({self._max_plan_duration:g} s)",
-                timed_out=True,
-            )
+        reason = f"Plan exceeded max_plan_duration_sec ({self._max_plan_duration:g} s)"
+        if not self._plans.time_out(job, reason):
+            return
         self.get_logger().error(
             f"Plan {job.plan_id} exceeded max_plan_duration_sec "
             f"({self._max_plan_duration:g} s). Cancelling it."
@@ -573,9 +500,7 @@ class DispatcherNode(Node):
 
     def _cancelled(self, i: int, total: int, cap_name: str, instruction: str, during: bool):
         """Report a cancelled plan; returns the plan outcome."""
-        with self._plan_lock:
-            reason = self._cancel_reason or "Cancelled"
-            timed_out = self._plan_timed_out
+        reason, timed_out = self._plans.cancel_state()
         if timed_out:
             return self._plan_timed_out_outcome(i, cap_name if during else "", reason, instruction)
         where = "during" if during else "before"
@@ -604,14 +529,12 @@ class DispatcherNode(Node):
         if self._active_job is not None:
             self._active_job.error_code = ErrorCode.PLAN_TIMEOUT
 
-        if self._recovery_planner is not None and self._recovery_planner.config.safe_fallback:
-            with self._plan_lock:
-                # Only if nothing else (a newer plan, a cancel) has stopped it since
-                run_fallback = self._plan_timed_out
-                if run_fallback:
-                    self._cancel_event.clear()
-            if run_fallback:
-                message += f"; {self._run_safe_fallback(i, instruction)}"
+        has_fallback = (
+            self._recovery_planner is not None and self._recovery_planner.config.safe_fallback
+        )
+        # Only if nothing else (a newer plan, a cancel) has stopped it since
+        if has_fallback and self._plans.resume_after_timeout():
+            message += f"; {self._run_safe_fallback(i, instruction)}"
 
         self._publish_status(
             "FAILED", step=cap_name, instruction=instruction, step_index=i, message=message

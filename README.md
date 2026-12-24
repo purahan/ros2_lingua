@@ -2,7 +2,7 @@
 
 > **Give your robot the ability to understand natural language on any ROS 2 platform.**
 
-[![ROS 2](https://img.shields.io/badge/ROS%202-Humble%20%7C%20Jazzy-blue)](https://docs.ros.org/en/humble/)
+[![ROS 2](https://img.shields.io/badge/ROS%202-Humble%20%7C%20Jazzy%20%7C%20Lyrical-blue)](https://github.com/purahan/ros2_lingua/actions/workflows/integration-tests.yml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org/)
 [![C++](https://img.shields.io/badge/C%2B%2B-17-blue)](./ros2_lingua_cpp)
 [![License](https://img.shields.io/badge/License-Apache%202.0-green)](./LICENSE)
@@ -143,7 +143,7 @@ Most LLM-to-robot integrations today are one-off scripts i.e. they hardcode topi
 
 ## Prerequisites
 
-- ROS 2 Humble (Ubuntu 22.04) or Jazzy (Ubuntu 24.04)
+- ROS 2 Humble (Ubuntu 22.04), Jazzy (Ubuntu 24.04), or Lyrical (Ubuntu 26.04)
 - Python 3.10+
 - C++17 (included with ROS 2's toolchain, needed only for `ros2_lingua_cpp`)
 - `rosbridge_suite` (for the web dashboard)
@@ -151,6 +151,8 @@ Most LLM-to-robot integrations today are one-off scripts i.e. they hardcode topi
   - [Ollama](https://ollama.com/), recommended for local use, no API key needed
   - OpenAI API key
   - Anthropic API key
+
+Rolling is also tested in CI as an advisory check.
 
 ---
 
@@ -165,7 +167,7 @@ git clone https://github.com/purahan/ros2_lingua.git
 # Install the ROS dependencies (nlohmann-json for the C++ package,
 # rosbridge for the web dashboard, test tools)
 cd ~/ros2_lingua_ws
-source /opt/ros/humble/setup.bash   # or jazzy
+source /opt/ros/humble/setup.bash   # or use jazzy or lyrical in the path
 sudo rosdep init                    # only the first time rosdep is used on this machine
 rosdep update
 rosdep install --from-paths src --ignore-src -y
@@ -437,18 +439,31 @@ The planner automatically resolves capability prerequisites without you hardcodi
 from ros2_lingua_core import Capability, CapabilityRegistry
 
 registry = CapabilityRegistry()
-registry.register(Capability(
-    name="stabilize_robot", description="Balance the robot", ros_action="robot/stabilize",
-    postconditions=["robot_is_balanced"],
-))
-registry.register(Capability(
-    name="navigate", description="Go somewhere", ros_action="robot/navigate",
-    preconditions=["robot_is_balanced"], postconditions=["robot_at_location"],
-))
-registry.register(Capability(
-    name="pick_up_object", description="Pick something up", ros_action="robot/pick",
-    preconditions=["robot_at_location", "arm_is_free"],
-))
+registry.register(
+    Capability(
+        name="stabilize_robot",
+        description="Balance the robot",
+        ros_action="robot/stabilize",
+        postconditions=["robot_is_balanced"],
+    )
+)
+registry.register(
+    Capability(
+        name="navigate",
+        description="Go somewhere",
+        ros_action="robot/navigate",
+        preconditions=["robot_is_balanced"],
+        postconditions=["robot_at_location"],
+    )
+)
+registry.register(
+    Capability(
+        name="pick_up_object",
+        description="Pick something up",
+        ros_action="robot/pick",
+        preconditions=["robot_at_location", "arm_is_free"],
+    )
+)
 
 # The arm is free, but the robot isn't balanced yet
 chain = registry.resolve_chain("pick_up_object", current_state={"arm_is_free"})
@@ -474,17 +489,25 @@ from ros2_lingua_core import Capability, CapabilityParameter, CapabilityRegistry
 
 where = CapabilityParameter("location_name", "string", "Where", enum=["table", "shelf"])
 registry = CapabilityRegistry()
-registry.register(Capability(
-    name="navigate", description="Go somewhere", ros_action="robot/navigate",
-    parameters=[where],
-    postconditions=["at({location_name})"],  # navigate(table) makes at(table) true
-    delete_conditions=["at({*})"],           # ...and every other at(...) false
-))
-registry.register(Capability(
-    name="place_object", description="Put the held object down", ros_action="robot/place",
-    parameters=[CapabilityParameter("surface_name", "string", "Where to put it")],
-    preconditions=["at({surface_name})"],    # place_object(shelf) needs at(shelf)
-))
+registry.register(
+    Capability(
+        name="navigate",
+        description="Go somewhere",
+        ros_action="robot/navigate",
+        parameters=[where],
+        postconditions=["at({location_name})"],  # navigate(table) makes at(table) true
+        delete_conditions=["at({*})"],  # ...and every other at(...) false
+    )
+)
+registry.register(
+    Capability(
+        name="place_object",
+        description="Put the held object down",
+        ros_action="robot/place",
+        parameters=[CapabilityParameter("surface_name", "string", "Where to put it")],
+        preconditions=["at({surface_name})"],  # place_object(shelf) needs at(shelf)
+    )
+)
 registry.set_state("at(table)")
 
 steps = registry.resolve_steps("place_object", parameters={"surface_name": "shelf"})
@@ -552,7 +575,9 @@ from ros2_lingua import LinguaActionServer
 class MyNavigationNode(LinguaActionServer, Node):
     def __init__(self):
         Node.__init__(self, "my_navigation_node")
-        LinguaActionServer.__init__(self, ["navigate_to_location"])  # serves my_navigation_node/lingua
+        LinguaActionServer.__init__(
+            self, ["navigate_to_location"]
+        )  # serves my_navigation_node/lingua
 
     async def execute_capability(self, capability_name, parameters, goal_handle):
         # Run the capability; check goal_handle.is_cancel_requested while working.
@@ -819,7 +844,7 @@ This protects against malformed, edited, stale or hand-made plans. It doesn't st
 To limit who can reach the graph:
 
 - give each robot its own `ROS_DOMAIN_ID`;
-- keep discovery on the machine when nothing else needs it: `ROS_LOCALHOST_ONLY=1` (Humble) or `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` (Jazzy);
+- keep discovery on the machine when nothing else needs it: `ROS_LOCALHOST_ONLY=1` (Humble) or `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` (Jazzy and Lyrical);
 - use [SROS2](https://docs.ros.org/en/humble/Tutorials/Advanced/Security/Introducing-ros2-security.html) to say which nodes may use the `/lingua/*` topics, services and actions.
 
 The LLM API key is read from `LINGUA_LLM_API_KEY` in the grounding node's environment and is never exposed as a ROS parameter.

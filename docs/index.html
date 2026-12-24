@@ -343,7 +343,7 @@ img { max-width: 100%; }
   <section class="hero" aria-labelledby="hero-title">
     <div class="wrap hero__grid">
       <div class="hero__text">
-        <p class="hero__facts enter"><span>&gt;</span> ROS 2 Humble (Ubuntu 22.04) or Jazzy (Ubuntu 24.04) · Python 3.10+</p>
+        <p class="hero__facts enter"><span>&gt;</span> ROS 2 Humble (Ubuntu 22.04), Jazzy (Ubuntu 24.04), or Lyrical (Ubuntu 26.04) · Python 3.10+</p>
         <h1 id="hero-title" class="enter">Give your robot the ability to understand natural language on any ROS 2 platform.</h1>
         <p class="hero__lead enter"><code>ros2_lingua</code> is a ROS 2 library that bridges the gap between large language models (LLMs) and real robot control.</p>
         <div class="btn-row enter">
@@ -505,8 +505,9 @@ NAVIGATE = <span class="tk-fn">Capability</span>(
 <p><strong><code>ros2_lingua_cpp</code></strong> is a header-only C++ package that brings the same capability registration and <code>LinguaActionServer</code> to <code>rclcpp</code> nodes. Inherit <code>LinguaMixin</code> and add a <code>LinguaActionServer</code>, and your C++ controller can advertise its capabilities alongside Python nodes and run them when the dispatcher calls, with no runtime overhead.</p>
 <p><strong><code>ros2_lingua_mock</code></strong> is a fully functional simulation layer i.e mock robot nodes, a one-line CLI, a live web dashboard, and a launch file that starts the entire system in one command. Use it to explore the API without touching real hardware.</p>
 </section>
-<section class="doc" aria-labelledby="prerequisites"><h2 id="prerequisites">Prerequisites<a class="anchor" href="#prerequisites" aria-label="Link to this section">#</a></h2><ul><li>ROS 2 Humble (Ubuntu 22.04) or Jazzy (Ubuntu 24.04)</li><li>Python 3.10+</li><li>C++17 (included with ROS 2's toolchain, needed only for <code>ros2_lingua_cpp</code>)</li><li><code>rosbridge_suite</code> (for the web dashboard)</li><li>At least one LLM backend:
+<section class="doc" aria-labelledby="prerequisites"><h2 id="prerequisites">Prerequisites<a class="anchor" href="#prerequisites" aria-label="Link to this section">#</a></h2><ul><li>ROS 2 Humble (Ubuntu 22.04), Jazzy (Ubuntu 24.04), or Lyrical (Ubuntu 26.04)</li><li>Python 3.10+</li><li>C++17 (included with ROS 2's toolchain, needed only for <code>ros2_lingua_cpp</code>)</li><li><code>rosbridge_suite</code> (for the web dashboard)</li><li>At least one LLM backend:
 <ul><li><a href="https://ollama.com/" rel="noopener">Ollama</a>, recommended for local use, no API key needed</li><li>OpenAI API key</li><li>Anthropic API key</li></ul></li></ul>
+<p>Rolling is also tested in CI as an advisory check.</p>
 </section>
 <section class="doc" aria-labelledby="installation"><h2 id="installation">Installation<a class="anchor" href="#installation" aria-label="Link to this section">#</a></h2><div class="code"><div class="code__bar"><span class="code__lang">Shell</span><button class="code__copy" type="button">Copy</button></div><pre tabindex="0"><code><span class="tk-com"># Create a ROS 2 workspace and clone the repository into it</span>
 <span class="tk-kw">mkdir</span> <span class="tk-flag">-p</span> ~/ros2_lingua_ws/src
@@ -516,7 +517,7 @@ NAVIGATE = <span class="tk-fn">Capability</span>(
 <span class="tk-com"># Install the ROS dependencies (nlohmann-json for the C++ package,</span>
 <span class="tk-com"># rosbridge for the web dashboard, test tools)</span>
 <span class="tk-kw">cd</span> ~/ros2_lingua_ws
-<span class="tk-kw">source</span> /opt/ros/humble/setup.bash   <span class="tk-com"># or jazzy</span>
+<span class="tk-kw">source</span> /opt/ros/humble/setup.bash   <span class="tk-com"># or use jazzy or lyrical in the path</span>
 <span class="tk-kw">sudo</span> rosdep init                    <span class="tk-com"># only the first time rosdep is used on this machine</span>
 <span class="tk-kw">rosdep</span> update
 <span class="tk-kw">rosdep</span> install <span class="tk-flag">--from-paths</span> src <span class="tk-flag">--ignore-src</span> <span class="tk-flag">-y</span>
@@ -699,18 +700,31 @@ plan = engine.<span class="tk-fn">ground</span>(<span class="tk-str">"move to po
 <div class="code"><div class="code__bar"><span class="code__lang">Python</span><button class="code__copy" type="button">Copy</button></div><pre tabindex="0"><code><span class="tk-kw">from</span> ros2_lingua_core <span class="tk-kw">import</span> Capability, CapabilityRegistry
 
 registry = <span class="tk-fn">CapabilityRegistry</span>()
-registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
-    name=<span class="tk-str">"stabilize_robot"</span>, description=<span class="tk-str">"Balance the robot"</span>, ros_action=<span class="tk-str">"robot/stabilize"</span>,
-    postconditions=[<span class="tk-str">"robot_is_balanced"</span>],
-))
-registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
-    name=<span class="tk-str">"navigate"</span>, description=<span class="tk-str">"Go somewhere"</span>, ros_action=<span class="tk-str">"robot/navigate"</span>,
-    preconditions=[<span class="tk-str">"robot_is_balanced"</span>], postconditions=[<span class="tk-str">"robot_at_location"</span>],
-))
-registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
-    name=<span class="tk-str">"pick_up_object"</span>, description=<span class="tk-str">"Pick something up"</span>, ros_action=<span class="tk-str">"robot/pick"</span>,
-    preconditions=[<span class="tk-str">"robot_at_location"</span>, <span class="tk-str">"arm_is_free"</span>],
-))
+registry.<span class="tk-fn">register</span>(
+    <span class="tk-fn">Capability</span>(
+        name=<span class="tk-str">"stabilize_robot"</span>,
+        description=<span class="tk-str">"Balance the robot"</span>,
+        ros_action=<span class="tk-str">"robot/stabilize"</span>,
+        postconditions=[<span class="tk-str">"robot_is_balanced"</span>],
+    )
+)
+registry.<span class="tk-fn">register</span>(
+    <span class="tk-fn">Capability</span>(
+        name=<span class="tk-str">"navigate"</span>,
+        description=<span class="tk-str">"Go somewhere"</span>,
+        ros_action=<span class="tk-str">"robot/navigate"</span>,
+        preconditions=[<span class="tk-str">"robot_is_balanced"</span>],
+        postconditions=[<span class="tk-str">"robot_at_location"</span>],
+    )
+)
+registry.<span class="tk-fn">register</span>(
+    <span class="tk-fn">Capability</span>(
+        name=<span class="tk-str">"pick_up_object"</span>,
+        description=<span class="tk-str">"Pick something up"</span>,
+        ros_action=<span class="tk-str">"robot/pick"</span>,
+        preconditions=[<span class="tk-str">"robot_at_location"</span>, <span class="tk-str">"arm_is_free"</span>],
+    )
+)
 
 <span class="tk-com"># The arm is free, but the robot isn't balanced yet</span>
 chain = registry.<span class="tk-fn">resolve_chain</span>(<span class="tk-str">"pick_up_object"</span>, current_state={<span class="tk-str">"arm_is_free"</span>})
@@ -726,17 +740,25 @@ chain = registry.<span class="tk-fn">resolve_chain</span>(<span class="tk-str">"
 
 where = <span class="tk-fn">CapabilityParameter</span>(<span class="tk-str">"location_name"</span>, <span class="tk-str">"string"</span>, <span class="tk-str">"Where"</span>, enum=[<span class="tk-str">"table"</span>, <span class="tk-str">"shelf"</span>])
 registry = <span class="tk-fn">CapabilityRegistry</span>()
-registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
-    name=<span class="tk-str">"navigate"</span>, description=<span class="tk-str">"Go somewhere"</span>, ros_action=<span class="tk-str">"robot/navigate"</span>,
-    parameters=[where],
-    postconditions=[<span class="tk-str">"at({location_name})"</span>],  <span class="tk-com"># navigate(table) makes at(table) true</span>
-    delete_conditions=[<span class="tk-str">"at({*})"</span>],           <span class="tk-com"># ...and every other at(...) false</span>
-))
-registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
-    name=<span class="tk-str">"place_object"</span>, description=<span class="tk-str">"Put the held object down"</span>, ros_action=<span class="tk-str">"robot/place"</span>,
-    parameters=[<span class="tk-fn">CapabilityParameter</span>(<span class="tk-str">"surface_name"</span>, <span class="tk-str">"string"</span>, <span class="tk-str">"Where to put it"</span>)],
-    preconditions=[<span class="tk-str">"at({surface_name})"</span>],    <span class="tk-com"># place_object(shelf) needs at(shelf)</span>
-))
+registry.<span class="tk-fn">register</span>(
+    <span class="tk-fn">Capability</span>(
+        name=<span class="tk-str">"navigate"</span>,
+        description=<span class="tk-str">"Go somewhere"</span>,
+        ros_action=<span class="tk-str">"robot/navigate"</span>,
+        parameters=[where],
+        postconditions=[<span class="tk-str">"at({location_name})"</span>],  <span class="tk-com"># navigate(table) makes at(table) true</span>
+        delete_conditions=[<span class="tk-str">"at({*})"</span>],  <span class="tk-com"># ...and every other at(...) false</span>
+    )
+)
+registry.<span class="tk-fn">register</span>(
+    <span class="tk-fn">Capability</span>(
+        name=<span class="tk-str">"place_object"</span>,
+        description=<span class="tk-str">"Put the held object down"</span>,
+        ros_action=<span class="tk-str">"robot/place"</span>,
+        parameters=[<span class="tk-fn">CapabilityParameter</span>(<span class="tk-str">"surface_name"</span>, <span class="tk-str">"string"</span>, <span class="tk-str">"Where to put it"</span>)],
+        preconditions=[<span class="tk-str">"at({surface_name})"</span>],  <span class="tk-com"># place_object(shelf) needs at(shelf)</span>
+    )
+)
 registry.<span class="tk-fn">set_state</span>(<span class="tk-str">"at(table)"</span>)
 
 steps = registry.<span class="tk-fn">resolve_steps</span>(<span class="tk-str">"place_object"</span>, parameters={<span class="tk-str">"surface_name"</span>: <span class="tk-str">"shelf"</span>})
@@ -781,7 +803,9 @@ NAVIGATE = <span class="tk-fn">Capability</span>(
 <span class="tk-kw">class</span> <span class="tk-fn">MyNavigationNode</span>(LinguaActionServer, Node):
     <span class="tk-kw">def</span> <span class="tk-fn">__init__</span>(<span class="tk-kw">self</span>):
         Node.<span class="tk-fn">__init__</span>(<span class="tk-kw">self</span>, <span class="tk-str">"my_navigation_node"</span>)
-        LinguaActionServer.<span class="tk-fn">__init__</span>(<span class="tk-kw">self</span>, [<span class="tk-str">"navigate_to_location"</span>])  <span class="tk-com"># serves my_navigation_node/lingua</span>
+        LinguaActionServer.<span class="tk-fn">__init__</span>(
+            <span class="tk-kw">self</span>, [<span class="tk-str">"navigate_to_location"</span>]
+        )  <span class="tk-com"># serves my_navigation_node/lingua</span>
 
     <span class="tk-kw">async</span> <span class="tk-kw">def</span> <span class="tk-fn">execute_capability</span>(<span class="tk-kw">self</span>, capability_name, parameters, goal_handle):
         <span class="tk-com"># Run the capability; check goal_handle.is_cancel_requested while working.</span>
@@ -974,7 +998,7 @@ LOCATIONS = {<span class="tk-str">"table"</span>: (<span class="tk-num">1.5</spa
 <div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th>Parameter</th><th>Default</th><th>When it's exceeded</th></tr></thead><tbody><tr><td><code>max_plan_steps</code></td><td><code>20</code></td><td>The plan runs nothing and ends <code>FAILED</code> with <code>plan_too_long</code>. Auto-chained steps count, and a replan longer than the limit ends recovery. The grounding node takes the same parameter: it tells the LLM the limit and returns a longer plan as infeasible, so it isn't sent at all.</td></tr><tr><td><code>max_plan_duration_sec</code></td><td><code>600.0</code></td><td>Timed from the first step. The running step is cancelled on the robot, the safe fallback runs if one is set (<code>recovery.safe_fallback</code>), and the plan ends <code>FAILED</code> with <code>plan_timeout</code>.</td></tr></tbody></table></div>
 <p><code>0</code> turns either limit off. Both are launch arguments (<code>max_plan_steps:=30 max_plan_duration_sec:=1800.0</code>), which set <code>max_plan_steps</code> on the grounding node and the dispatcher together. Size them for the longest task your robot should do without a person stepping in.</p>
 <p>To limit who can reach the graph:</p>
-<ul><li>give each robot its own <code>ROS_DOMAIN_ID</code>;</li><li>keep discovery on the machine when nothing else needs it: <code>ROS_LOCALHOST_ONLY=1</code> (Humble) or <code>ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST</code> (Jazzy);</li><li>use <a href="https://docs.ros.org/en/humble/Tutorials/Advanced/Security/Introducing-ros2-security.html" rel="noopener">SROS2</a> to say which nodes may use the <code>/lingua/*</code> topics, services and actions.</li></ul>
+<ul><li>give each robot its own <code>ROS_DOMAIN_ID</code>;</li><li>keep discovery on the machine when nothing else needs it: <code>ROS_LOCALHOST_ONLY=1</code> (Humble) or <code>ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST</code> (Jazzy and Lyrical);</li><li>use <a href="https://docs.ros.org/en/humble/Tutorials/Advanced/Security/Introducing-ros2-security.html" rel="noopener">SROS2</a> to say which nodes may use the <code>/lingua/*</code> topics, services and actions.</li></ul>
 <p>The LLM API key is read from <code>LINGUA_LLM_API_KEY</code> in the grounding node's environment and is never exposed as a ROS parameter.</p>
 </section>
 <section class="doc" aria-labelledby="multi-robot-support"><h2 id="multi-robot-support">Multi-Robot Support<a class="anchor" href="#multi-robot-support" aria-label="Link to this section">#</a></h2><p>Multiple robots can share a single ROS 2 graph. Each robot runs its own grounding + dispatcher stack under a unique namespace:</p>

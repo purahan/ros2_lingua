@@ -144,7 +144,7 @@ class LinguaMixin:
 
         if not self._lingua_register_client.service_is_ready():
             if attempts_left > 1:
-                logger.warn(
+                logger.warning(
                     f"[Lingua] lingua/register_capability not available for "
                     f"'{capability.name}'. Retrying in {ASYNC_REGISTER_RETRY_SEC:.0f}s..."
                 )
@@ -186,7 +186,7 @@ class LinguaMixin:
         for attempt in range(1, max_retries + 1):
             if not self._lingua_register_client.wait_for_service(timeout_sec=wait_timeout):
                 if attempt < max_retries:
-                    logger.warn(
+                    logger.warning(
                         f"[Lingua] lingua/register_capability not available "
                         f"(attempt {attempt}/{max_retries}). "
                         f"Retrying in {delay:.0f}s..."
@@ -210,7 +210,7 @@ class LinguaMixin:
 
             if future.result() is None:
                 if attempt < max_retries:
-                    logger.warn(
+                    logger.warning(
                         f"[Lingua] Registration of '{capability.name}' timed out "
                         f"(attempt {attempt}/{max_retries}). Retrying..."
                     )
@@ -277,7 +277,7 @@ class LinguaMixin:
 
         if self._is_spinning():
             if not self._lingua_state_client.service_is_ready():
-                logger.warn("[Lingua] lingua/update_state not available — state update skipped.")
+                logger.warning("[Lingua] lingua/update_state not available — state update skipped.")
                 return False
             future = self._lingua_state_client.call_async(request)
 
@@ -285,23 +285,25 @@ class LinguaMixin:
                 result = f.result()
                 if result is None or not result.success:
                     message = result.message if result is not None else "no response"
-                    logger.warn(f"[Lingua] State update failed: {message}")
+                    logger.warning(f"[Lingua] State update failed: {message}")
 
             future.add_done_callback(_on_done)
             return True
 
         if not self._lingua_state_client.wait_for_service(timeout_sec=2.0):
-            logger.warn("[Lingua] lingua/update_state not available — state update skipped.")
+            logger.warning("[Lingua] lingua/update_state not available — state update skipped.")
             return False
 
         future = self._lingua_state_client.call_async(request)
         rclpy.spin_until_future_complete(self, future, timeout_sec=timeout_sec)
 
         if future.result() is None:
-            logger.warn(f"[Lingua] State update timed out. set={set_tokens}, clear={clear_tokens}")
+            logger.warning(
+                f"[Lingua] State update timed out. set={set_tokens}, clear={clear_tokens}"
+            )
             return False
 
         result = future.result()
         if not result.success:
-            logger.warn(f"[Lingua] State update failed: {result.message}")
+            logger.warning(f"[Lingua] State update failed: {result.message}")
         return result.success

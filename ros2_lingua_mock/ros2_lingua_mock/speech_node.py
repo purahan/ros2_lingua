@@ -91,7 +91,7 @@ class MockSpeechNode(LinguaMixin, Node):
             return response
 
         if request.capability_name != "say":
-            self.get_logger().warn(f"Speech: unknown capability '{request.capability_name}'")
+            self.get_logger().warning(f"Speech: unknown capability '{request.capability_name}'")
             response.success = False
             return response
 
@@ -100,7 +100,7 @@ class MockSpeechNode(LinguaMixin, Node):
 
     def _say(self, message: str) -> bool:
         if not message:
-            self.get_logger().warn("Speech: 'say' called without a message")
+            self.get_logger().warning("Speech: 'say' called without a message")
             return False
 
         word_count = len(message.split())

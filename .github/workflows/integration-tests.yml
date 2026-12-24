@@ -14,11 +14,16 @@ jobs:
   integration:
     name: ROS 2 ${{ matrix.ros_distro }}
     runs-on: ubuntu-22.04
+    continue-on-error: ${{ matrix.experimental }}
 
     strategy:
       fail-fast: false
       matrix:
-        ros_distro: [humble, jazzy]
+        ros_distro: [humble, jazzy, lyrical]
+        experimental: [false]
+        include:
+          - ros_distro: rolling
+            experimental: true
 
     # Use the official ROS Docker image — it has everything pre-installed.
     container:
@@ -44,7 +49,8 @@ jobs:
         env:
           PIP_BREAK_SYSTEM_PACKAGES: 1
         run: |
-          pip3 install -e "ros2_lingua_core[dev]"
+          # The previous step already installs pytest and its plugins.
+          pip3 install -e ros2_lingua_core
 
       - name: Install ROS 2 package dependencies via rosdep
         shell: bash
@@ -67,8 +73,8 @@ jobs:
             --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             --event-handlers console_cohesion+
 
-      # Run the integration tests.
-      # colcon test respects package-level test targets (pytest via ament_cmake_pytest).
+      # Run the integration tests. Newer setuptools ignores tests_require,
+      # so select pytest explicitly for the Python packages.
       - name: Run integration tests
         shell: bash
         run: |
@@ -76,6 +82,7 @@ jobs:
           source install/setup.bash
           colcon test \
             --packages-select ros2_lingua ros2_lingua_mock ros2_lingua_cpp \
+            --python-testing pytest \
             --event-handlers console_cohesion+ \
             --return-code-on-test-failure
 

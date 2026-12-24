@@ -163,7 +163,7 @@ class GroundingNode(Node):
         # Read API key from environment — never expose via ROS 2 param server
         api_key = os.environ.get("LINGUA_LLM_API_KEY", "")
         if not api_key and backend_name in ("openai", "anthropic"):
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "LINGUA_LLM_API_KEY not set. "
                 f"Backend '{backend_name}' requires an API key. "
                 "Export it before launching: export LINGUA_LLM_API_KEY=sk-..."
@@ -228,7 +228,7 @@ class GroundingNode(Node):
                 response.plan_json = plan.to_json()
                 response.message = plan.reason
                 response.error_code = plan.error_code or ""
-                self.get_logger().warn(f"Instruction not feasible: {plan.reason}")
+                self.get_logger().warning(f"Instruction not feasible: {plan.reason}")
                 return response
 
             executable = self._executable_plan(plan)
@@ -260,7 +260,7 @@ class GroundingNode(Node):
                     "Plan is feasible but was not executed: no dispatcher is "
                     "subscribed to lingua/current_plan."
                 )
-                self.get_logger().warn(response.message)
+                self.get_logger().warning(response.message)
                 return response
 
             msg = String()
@@ -305,7 +305,7 @@ class GroundingNode(Node):
                 response.plan_json = plan.to_json()
                 response.message = plan.reason
                 response.error_code = plan.error_code or ""
-                self.get_logger().warn(f"Replan not feasible: {plan.reason}")
+                self.get_logger().warning(f"Replan not feasible: {plan.reason}")
         except Exception as e:
             self.get_logger().error(f"Replanning error: {e}")
             response.success = False

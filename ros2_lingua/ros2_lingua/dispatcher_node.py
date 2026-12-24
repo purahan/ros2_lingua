@@ -332,12 +332,12 @@ class DispatcherNode(Node):
         )
         self.get_logger().info(f"DispatcherNode ready ({recovery_status}).")
         if not self._verify_plans:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "verify_plans is OFF: plans run without being checked against the "
                 "registry. Any process on the graph can send the robot any step."
             )
         if self._allow_demo_mode:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "allow_demo_mode is ON: steps whose server is unavailable are "
                 "SIMULATED and reported as successful. Never use this on a real robot."
             )
@@ -449,7 +449,7 @@ class DispatcherNode(Node):
 
     def _handle_cancel(self, request, response):
         """Service callback to cancel the running plan and any queued plan."""
-        self.get_logger().warn("Cancellation requested via lingua/cancel service.")
+        self.get_logger().warning("Cancellation requested via lingua/cancel service.")
         with self._plan_lock:
             pending, self._pending_job = self._pending_job, None
             if self._plan_active:
@@ -579,7 +579,7 @@ class DispatcherNode(Node):
         if timed_out:
             return self._plan_timed_out_outcome(i, cap_name if during else "", reason, instruction)
         where = "during" if during else "before"
-        self.get_logger().warn(f"Plan cancelled {where} step {i + 1}/{total}: {reason}")
+        self.get_logger().warning(f"Plan cancelled {where} step {i + 1}/{total}: {reason}")
         self._publish_status(
             "CANCELLED",
             step=cap_name if during else "",
@@ -625,7 +625,7 @@ class DispatcherNode(Node):
         """
         fallback_name = self._recovery_planner.config.safe_fallback
         fallback_params = self._recovery_planner.config.safe_fallback_params
-        self.get_logger().warn(f"Recovery: executing fallback '{fallback_name}'")
+        self.get_logger().warning(f"Recovery: executing fallback '{fallback_name}'")
         fallback, problem = self._check_plan_steps(
             [{"capability_name": fallback_name, "parameters": fallback_params}]
         )
@@ -648,7 +648,7 @@ class DispatcherNode(Node):
         """Remember the routing that plan steps carry (from the GroundingNode)."""
         routes, invalid = plan_routes(steps)
         for name in invalid:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"Ignoring invalid routing in plan step '{name}'; using the capability cache."
             )
         self._plan_routes.update(routes)
@@ -672,7 +672,9 @@ class DispatcherNode(Node):
             return [], []
         effects, error = effects_from_capability(data, parameters)
         if error is not None:
-            self.get_logger().warn(f"Cached capability '{capability_name}' is unreadable: {error}")
+            self.get_logger().warning(
+                f"Cached capability '{capability_name}' is unreadable: {error}"
+            )
         return effects
 
     def _wait_for_capability(self, name: str) -> dict | None:
@@ -723,7 +725,7 @@ class DispatcherNode(Node):
         if tag_filter is not None and (
             not isinstance(tag_filter, list) or not all(isinstance(t, str) for t in tag_filter)
         ):
-            self.get_logger().warn("Plan has an invalid 'tag_filter'; replanning without one.")
+            self.get_logger().warning("Plan has an invalid 'tag_filter'; replanning without one.")
             tag_filter = None
         total = len(steps)
         plan_id = plan_data["plan_id"]
@@ -745,7 +747,7 @@ class DispatcherNode(Node):
         # the grounding node publishes with the plan; _update_state keeps it current.
         snapshot = plan_data.get("state", [])
         if not isinstance(snapshot, list) or not all(isinstance(t, str) for t in snapshot):
-            self.get_logger().warn("Plan has an invalid 'state' snapshot; ignoring it.")
+            self.get_logger().warning("Plan has an invalid 'state' snapshot; ignoring it.")
             snapshot = []
         self._plan_state = set(snapshot)
         self._plan_cleared = set()
@@ -981,7 +983,7 @@ class DispatcherNode(Node):
                 f"Action '{action_name}' timed out after {timeout_sec}s. Cancelling goal."
             )
         else:
-            self.get_logger().warn(f"Plan cancelled. Cancelling goal on '{action_name}'.")
+            self.get_logger().warning(f"Plan cancelled. Cancelling goal on '{action_name}'.")
         self._cancel_goal(goal_handle, result_future, action_name)
         return None
 
@@ -1233,14 +1235,14 @@ class DispatcherNode(Node):
     # ------------------------------------------------------------------
 
     def _call_action_demo(self, action_name: str, cap_name: str, params: dict) -> bool:
-        self.get_logger().warn(
+        self.get_logger().warning(
             f"  → [DEMO] action '{action_name}' unavailable; simulating "
             f"{cap_name} {params} as successful."
         )
         return True
 
     def _call_service_demo(self, service_name: str, cap_name: str, params: dict) -> bool:
-        self.get_logger().warn(
+        self.get_logger().warning(
             f"  → [DEMO] service '{service_name}' unavailable; simulating "
             f"{cap_name} {params} as successful."
         )
@@ -1263,14 +1265,14 @@ class DispatcherNode(Node):
         self._plan_cleared.difference_update(set(set_tokens) - set(clear_tokens))
 
         if not self._state_client.wait_for_service(timeout_sec=2.0):
-            self.get_logger().warn("lingua/update_state not available — state update skipped.")
+            self.get_logger().warning("lingua/update_state not available — state update skipped.")
             return
         req = UpdateState.Request()
         req.state_json = json.dumps({"set": set_tokens, "clear": clear_tokens})
         future = self._state_client.call_async(req)
         if self._wait_for_future(future, 3.0) != DONE:
             self._state_client.remove_pending_request(future)
-            self.get_logger().warn("State update timed out.")
+            self.get_logger().warning("State update timed out.")
 
     def _publish_status(
         self,

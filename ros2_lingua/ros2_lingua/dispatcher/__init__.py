@@ -9,6 +9,8 @@ read and tested on their own (issue #106):
               from the recovery.* parameters.
   plan_queue  Which plan runs next, preemption, cancellation and the time
               budget (threading only).
+  plan_runner PlanRunnerMixin: running a whole plan on the worker thread,
+              recovery (retry, replan, safe fallback) and how a plan ends.
   robot_calls RobotCallsMixin: running one step on the robot through
               LinguaAction / LinguaService, a DispatchConfig mapping or the
               Level 3 override points, with timeouts and cancellation.

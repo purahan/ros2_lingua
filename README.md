@@ -1263,14 +1263,20 @@ ros2_lingua/
 ├── ros2_lingua/                    # ROS 2 interface layer (Python)
 │   ├── ros2_lingua/
 │   │   ├── grounding_node.py       # Exposes GroundingEngine as ROS 2 services
-│   │   ├── dispatcher_node.py      # Executes plans over actions/services
+│   │   ├── dispatcher_node.py      # DispatcherNode: parameters, ROS endpoints, plan intake
+│   │   ├── dispatcher/             # The rest of the dispatcher, split up
+│   │   │   ├── plan_check.py       # Parse plans, check steps against the registry (no ROS)
+│   │   │   ├── config.py           # dispatch_config_module and the recovery.* parameters
+│   │   │   ├── plan_queue.py       # Latest-wins plan queue, cancellation, time budget
+│   │   │   ├── plan_runner.py      # PlanRunnerMixin: run a plan, recovery, outcomes
+│   │   │   └── robot_calls.py      # RobotCallsMixin: LinguaAction/Service, DispatchConfig, Level 3
 │   │   ├── dispatch_config.py      # DispatchConfig: map capabilities to typed actions/services
 │   │   ├── remote_grounding.py     # Lets the dispatcher's recovery replan via lingua/replan
 │   │   ├── lingua_action_server.py # LinguaActionServer: serve LinguaAction from a node
 │   │   └── capability_mixin.py     # LinguaMixin for self-registering Python nodes
 │   ├── launch/
 │   │   └── lingua.launch.py        # Grounding node + dispatcher
-│   ├── test/                       # ROS 2 integration tests (launch_testing)
+│   ├── test/                       # ROS 2 integration tests, and unit tests for dispatcher/
 │   ├── package.xml
 │   └── setup.py
 │

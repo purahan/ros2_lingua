@@ -13,7 +13,9 @@ These tests pin down three things:
   topic (the exact regression from #27).
 """
 
+import importlib
 import inspect
+import pkgutil
 import re
 import time
 
@@ -26,7 +28,7 @@ from ros2_lingua_mock import cli
 
 # Every status the dispatcher publishes, the text the CLI prints for it, and
 # whether the status ends the execution. Keep this in sync with
-# ros2_lingua/ros2_lingua/dispatcher_node.py::_publish_status.
+# the dispatcher's _publish_status calls (dispatcher_node.py and dispatcher/).
 EXPECTED_STATUSES = {
     "STARTED": ("execution started", False),
     "STEP_STARTED": ("step started", False),
@@ -79,10 +81,17 @@ def _status_message(
 
 
 def _dispatcher_statuses() -> set[str]:
-    """Every status string the dispatcher publishes, read from its source."""
-    from ros2_lingua import dispatcher_node
+    """
+    Every status string the dispatcher publishes, read from its source:
+    dispatcher_node and the modules of the ros2_lingua.dispatcher package.
+    """
+    from ros2_lingua import dispatcher, dispatcher_node
 
-    source = inspect.getsource(dispatcher_node)
+    modules = [dispatcher_node] + [
+        importlib.import_module(f"{dispatcher.__name__}.{info.name}")
+        for info in pkgutil.iter_modules(dispatcher.__path__)
+    ]
+    source = "\n".join(inspect.getsource(module) for module in modules)
     return set(re.findall(r'_publish_status\(\s*"([A-Z_]+)"', source))
 
 

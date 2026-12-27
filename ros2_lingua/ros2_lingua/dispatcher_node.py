@@ -45,18 +45,23 @@ Failure handling:
   parameter to simulate missing servers instead (never on a real robot).
   On timeout or cancellation the in-flight goal is cancelled on the
   server, and no postconditions are applied.
+
+Where the code is:
+  This module has DispatcherNode itself: parameters, ROS endpoints, plan
+  intake, the registry copy, state updates and status publishing. The rest
+  is in ros2_lingua.dispatcher: plan_check (parsing and checks), config
+  (dispatch_config_module, recovery.*), plan_queue (which plan runs),
+  plan_runner (PlanRunnerMixin: running a plan) and robot_calls
+  (RobotCallsMixin: running a step on the robot).
 """
 
 import contextlib
 import json
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Any
 
 import rclpy
-from action_msgs.msg import GoalStatus
-from rclpy.action import ActionClient, ActionServer, CancelResponse
+from rclpy.action import ActionServer, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -73,30 +78,28 @@ from ros2_lingua.dispatcher.plan_check import (
     plan_routes,
     step_effects,
 )
+from ros2_lingua.dispatcher.plan_queue import PlanJob, PlanQueue
+from ros2_lingua.dispatcher.plan_runner import PlanRunnerMixin
+from ros2_lingua.dispatcher.robot_calls import (  # noqa: F401 (re-exported)
+    CANCEL_TIMEOUT_SEC,
+    CANCELLED,
+    DONE,
+    SERVER_WAIT_SEC,
+    TIMED_OUT,
+    RobotCallsMixin,
+)
 from ros2_lingua.remote_grounding import RemoteGrounding
 from ros2_lingua_core import (
-    ErrorCode,
     ParameterValidator,
     RecoveryPlanner,
     tokens,
 )
-from ros2_lingua_interfaces.action import ExecutePlan, LinguaAction
+from ros2_lingua_interfaces.action import ExecutePlan
 from ros2_lingua_interfaces.msg import ExecutionStatus
-from ros2_lingua_interfaces.srv import LinguaService, Replan, UpdateState
-
-# How long to wait for a cancel request to be acknowledged by an action server
-CANCEL_TIMEOUT_SEC = 5.0
-
-# How long to wait for a server to appear before treating it as unavailable
-SERVER_WAIT_SEC = 5.0
+from ros2_lingua_interfaces.srv import Replan, UpdateState
 
 # How long a plan waits for a capability missing from the broadcast registry copy
 CAPABILITY_WAIT_SEC = 2.0
-
-# Outcomes of _wait_for_future
-DONE = "done"
-TIMED_OUT = "timed_out"
-CANCELLED = "cancelled"
 
 # Matches the GroundingNode's publisher: the latest capability list, kept for
 # subscribers that start later. A publisher must be transient-local to match.
@@ -107,33 +110,11 @@ CAPABILITIES_QOS = QoSProfile(
 )
 
 
-@dataclass
-class _PlanJob:
-    """A plan waiting for, or in, execution, and its outcome once finished."""
-
-    plan: dict
-    goal_handle: Any = None  # set when the plan came from lingua/execute
-    finished: Future | None = None  # completed by finish(), for lingua/execute to await
-    done: threading.Event = field(default_factory=threading.Event)
-    success: bool = False
-    message: str = ""
-    failed_step_index: int = -1
-    error_code: str = ""  # set when the plan is rejected before it runs
-
-    @property
-    def plan_id(self) -> str:
-        return self.plan["plan_id"]
-
-    def finish(self, success: bool, message: str, failed_step_index: int = -1) -> None:
-        self.success = success
-        self.message = message
-        self.failed_step_index = failed_step_index
-        self.done.set()
-        if self.finished is not None:
-            self.finished.set_result(True)
+# The name the node used before the queue moved to dispatcher.plan_queue
+_PlanJob = PlanJob
 
 
-class DispatcherNode(Node):
+class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
     """
     Executes ActionPlans produced by the GroundingNode.
 
@@ -282,21 +263,11 @@ class DispatcherNode(Node):
         self._plan_cleared: set[str] = set()
 
         # --- Plan worker ---
-        # _pending_job holds the newest plan not yet started (latest wins).
-        # _active_job is the running one. _cancel_event is set to stop it,
-        # with _cancel_reason saying why.
-        self._plan_lock = threading.Lock()
-        self._pending_job: _PlanJob | None = None
-        self._active_job: _PlanJob | None = None
-        self._plan_active = False
-        self._cancel_reason = ""
-        # True when the cancel was max_plan_duration_sec running out
-        self._plan_timed_out = False
-        # Fires when the running plan's time budget runs out (worker thread only)
-        self._plan_timer: threading.Timer | None = None
-        self._plan_ready = threading.Event()
-        self._cancel_event = threading.Event()
-        self._shutdown_event = threading.Event()
+        # The queue holds the newest plan not yet started (latest wins) and the
+        # running one; _cancel_event is set to stop it (see dispatcher.plan_queue).
+        self._plans = PlanQueue()
+        self._cancel_event = self._plans.cancel_event
+        self._shutdown_event = self._plans.shutdown_event
         self._worker = threading.Thread(
             target=self._worker_loop, name="lingua_plan_worker", daemon=True
         )
@@ -390,16 +361,22 @@ class DispatcherNode(Node):
 
     def destroy_node(self):
         """Stop the plan worker before tearing down the node."""
-        self._shutdown_event.set()
-        with self._plan_lock:
-            pending, self._pending_job = self._pending_job, None
-            self._request_cancel("Dispatcher shutting down")
+        pending = self._plans.shutdown("Dispatcher shutting down")
         if pending is not None:
             pending.finish(False, "Dispatcher shutting down")
-        self._plan_ready.set()
         self._worker.join(timeout=CANCEL_TIMEOUT_SEC + 1.0)
         self._execute_server.destroy()
         super().destroy_node()
+
+    @property
+    def _active_job(self) -> PlanJob | None:
+        """The running plan, if any."""
+        return self._plans.active
+
+    @property
+    def _plan_timer(self) -> threading.Timer | None:
+        """The running plan's max_plan_duration_sec timer, if one is set."""
+        return self._plans.timer
 
     # ------------------------------------------------------------------
     # Capability cache
@@ -423,22 +400,13 @@ class DispatcherNode(Node):
             return None, error
         return _PlanJob(plan=plan_data, goal_handle=goal_handle), None
 
-    def _submit(self, job: _PlanJob) -> None:
+    def _submit(self, job: PlanJob) -> None:
         """Queue a plan to run next, preempting the running plan."""
-        with self._plan_lock:
-            replaced, self._pending_job = self._pending_job, job
-            if self._plan_active:
-                self.get_logger().info("New plan received. Cancelling current running plan...")
-                self._request_cancel(f"Preempted by plan {job.plan_id}")
-        self._plan_ready.set()
+        replaced, preempted = self._plans.submit(job)
+        if preempted:
+            self.get_logger().info("New plan received. Cancelling current running plan...")
         if replaced is not None:
             replaced.finish(False, f"Preempted by plan {job.plan_id} before it started")
-
-    def _request_cancel(self, reason: str, timed_out: bool = False) -> None:
-        """Stop the running plan; the latest reason wins. Call with _plan_lock held."""
-        self._cancel_reason = reason
-        self._plan_timed_out = timed_out
-        self._cancel_event.set()
 
     def _handle_plan(self, msg: String):
         job, error = self._make_job(msg.data)
@@ -450,10 +418,7 @@ class DispatcherNode(Node):
     def _handle_cancel(self, request, response):
         """Service callback to cancel the running plan and any queued plan."""
         self.get_logger().warning("Cancellation requested via lingua/cancel service.")
-        with self._plan_lock:
-            pending, self._pending_job = self._pending_job, None
-            if self._plan_active:
-                self._request_cancel("Cancelled via lingua/cancel")
+        pending = self._plans.cancel_all("Cancelled via lingua/cancel")
         if pending is not None:
             pending.finish(False, "Cancelled via lingua/cancel before it started")
         return response
@@ -494,155 +459,14 @@ class DispatcherNode(Node):
 
     def _handle_execute_cancel(self, goal_handle):
         """lingua/execute cancel request: stop that goal's plan, queued or running."""
-        with self._plan_lock:
-            pending = None
-            if self._pending_job is not None and self._pending_job.goal_handle is goal_handle:
-                pending, self._pending_job = self._pending_job, None
-            elif self._active_job is not None and self._active_job.goal_handle is goal_handle:
-                self._request_cancel("Goal cancelled")
+        pending = self._plans.cancel_goal(goal_handle, "Goal cancelled")
         if pending is not None:
             pending.finish(False, "Goal cancelled before it started")
         return CancelResponse.ACCEPT
 
     # ------------------------------------------------------------------
-    # Plan execution (worker thread)
+    # Registry copy and plan checks (worker thread)
     # ------------------------------------------------------------------
-
-    def _worker_loop(self):
-        while not self._shutdown_event.is_set():
-            if not self._plan_ready.wait(timeout=0.2):
-                continue
-            with self._plan_lock:
-                job = self._pending_job
-                self._pending_job = None
-                self._plan_ready.clear()
-                if job is None:
-                    continue
-                if self._shutdown_event.is_set():
-                    job.finish(False, "Dispatcher shutting down")
-                    continue
-                self._cancel_event.clear()
-                self._cancel_reason = ""
-                self._plan_timed_out = False
-                self._plan_active = True
-                self._active_job = job
-            outcome = (False, "Plan execution did not finish", -1)
-            try:
-                outcome = self._execute_plan(job.plan)
-            except Exception as e:
-                self.get_logger().error(f"Plan execution crashed: {e}")
-                outcome = (False, f"Plan execution crashed: {e}", -1)
-                self._publish_status(
-                    "FAILED",
-                    instruction=str(job.plan.get("original_instruction", "")),
-                    message=outcome[1],
-                )
-            finally:
-                if self._plan_timer is not None:
-                    self._plan_timer.cancel()
-                    self._plan_timer = None
-                with self._plan_lock:
-                    self._plan_active = False
-                    self._active_job = None
-                job.finish(*outcome)
-
-    def _start_plan_clock(self) -> None:
-        """Start the running plan's max_plan_duration_sec budget."""
-        if self._max_plan_duration <= 0:
-            return
-        timer = threading.Timer(
-            self._max_plan_duration, self._plan_duration_exceeded, args=(self._active_job,)
-        )
-        timer.daemon = True
-        self._plan_timer = timer
-        timer.start()
-
-    def _plan_duration_exceeded(self, job) -> None:
-        """Timer callback: cancel the plan the budget was started for, if it still runs."""
-        with self._plan_lock:
-            if job is None or self._active_job is not job or self._cancel_event.is_set():
-                return
-            self._request_cancel(
-                f"Plan exceeded max_plan_duration_sec ({self._max_plan_duration:g} s)",
-                timed_out=True,
-            )
-        self.get_logger().error(
-            f"Plan {job.plan_id} exceeded max_plan_duration_sec "
-            f"({self._max_plan_duration:g} s). Cancelling it."
-        )
-
-    def _cancelled(self, i: int, total: int, cap_name: str, instruction: str, during: bool):
-        """Report a cancelled plan; returns the plan outcome."""
-        with self._plan_lock:
-            reason = self._cancel_reason or "Cancelled"
-            timed_out = self._plan_timed_out
-        if timed_out:
-            return self._plan_timed_out_outcome(i, cap_name if during else "", reason, instruction)
-        where = "during" if during else "before"
-        self.get_logger().warning(f"Plan cancelled {where} step {i + 1}/{total}: {reason}")
-        self._publish_status(
-            "CANCELLED",
-            step=cap_name if during else "",
-            instruction=instruction,
-            step_index=i if during else -1,
-            message=reason,
-        )
-        return False, reason, -1
-
-    def _plan_timed_out_outcome(self, i: int, cap_name: str, reason: str, instruction: str):
-        """
-        End a plan whose max_plan_duration_sec ran out: its step has been
-        cancelled on the robot. Run the safe fallback, if one is set, then
-        report FAILED with plan_timeout. Returns the plan outcome.
-        """
-        message = (
-            f"{reason} during step {i + 1} '{cap_name}'"
-            if cap_name
-            else (f"{reason} before step {i + 1}")
-        )
-        self.get_logger().error(message)
-        if self._active_job is not None:
-            self._active_job.error_code = ErrorCode.PLAN_TIMEOUT
-
-        if self._recovery_planner is not None and self._recovery_planner.config.safe_fallback:
-            with self._plan_lock:
-                # Only if nothing else (a newer plan, a cancel) has stopped it since
-                run_fallback = self._plan_timed_out
-                if run_fallback:
-                    self._cancel_event.clear()
-            if run_fallback:
-                message += f"; {self._run_safe_fallback(i, instruction)}"
-
-        self._publish_status(
-            "FAILED", step=cap_name, instruction=instruction, step_index=i, message=message
-        )
-        return False, message, i
-
-    def _run_safe_fallback(self, step_index: int, instruction: str) -> str:
-        """
-        Check and run the recovery planner's safe fallback. Returns what
-        happened, to append to the plan's failure message.
-        """
-        fallback_name = self._recovery_planner.config.safe_fallback
-        fallback_params = self._recovery_planner.config.safe_fallback_params
-        self.get_logger().warning(f"Recovery: executing fallback '{fallback_name}'")
-        fallback, problem = self._check_plan_steps(
-            [{"capability_name": fallback_name, "parameters": fallback_params}]
-        )
-        if problem:
-            self.get_logger().error(f"Fallback '{fallback_name}' was not run: {problem[0]}")
-            return f"fallback '{fallback_name}' was not run: {problem[0]}"
-        fallback_params = fallback[0]["parameters"]
-        self._publish_status(
-            "FALLBACK", step=fallback_name, instruction=instruction, step_index=step_index
-        )
-        fb_success, fb_set, fb_clear = self._execute_step(fallback_name, fallback_params)
-        if (fb_set or fb_clear) and not self._cancel_event.is_set():
-            self._update_state(fb_set, fb_clear)
-        if not fb_success:
-            self.get_logger().error(f"Fallback '{fallback_name}' also failed.")
-            return f"ran fallback '{fallback_name}', which also failed"
-        return f"ran fallback '{fallback_name}'"
 
     def _load_routes(self, steps: list) -> None:
         """Remember the routing that plan steps carry (from the GroundingNode)."""
@@ -703,550 +527,9 @@ class DispatcherNode(Node):
             self._verify_plans,
         )
 
-    def _reject_plan(self, problem: tuple, instruction: str, status: str = "FAILED") -> tuple:
-        """Report a plan (or part of one) the registry check rejected; nothing ran."""
-        message, code, index = problem
-        self.get_logger().error(message)
-        if self._active_job is not None:
-            self._active_job.error_code = code
-        self._publish_status(status, instruction=instruction, step_index=index, message=message)
-        return False, message, index
-
     def _lookup_capability(self, capability_name: str) -> dict | None:
         """The running plan's routing for a capability, else the broadcast registry."""
         return self._plan_routes.get(capability_name) or self._capability_map.get(capability_name)
-
-    def _execute_plan(self, plan_data: dict) -> tuple:
-        """Run a plan. Returns (success, message, failed_step_index)."""
-        steps = plan_data.get("steps", [])
-        instruction = str(plan_data.get("original_instruction", ""))
-        # Replans use the same tag filter as the original grounding call
-        tag_filter = plan_data.get("tag_filter")
-        if tag_filter is not None and (
-            not isinstance(tag_filter, list) or not all(isinstance(t, str) for t in tag_filter)
-        ):
-            self.get_logger().warning("Plan has an invalid 'tag_filter'; replanning without one.")
-            tag_filter = None
-        total = len(steps)
-        plan_id = plan_data["plan_id"]
-
-        self.get_logger().info(f"Executing plan {plan_id}: '{instruction}' ({total} steps)")
-        self._publish_status("STARTED", instruction=instruction)
-
-        # Every step is checked before the first one moves the robot
-        steps, problem = self._check_plan_steps(steps)
-        if problem:
-            return self._reject_plan(problem, instruction)
-        self._start_plan_clock()
-
-        # Reset recovery planner state for this new plan
-        if self._recovery_planner:
-            self._recovery_planner.reset()
-
-        # Track the symbolic state for recovery replanning. Start from the snapshot
-        # the grounding node publishes with the plan; _update_state keeps it current.
-        snapshot = plan_data.get("state", [])
-        if not isinstance(snapshot, list) or not all(isinstance(t, str) for t in snapshot):
-            self.get_logger().warning("Plan has an invalid 'state' snapshot; ignoring it.")
-            snapshot = []
-        self._plan_state = set(snapshot)
-        self._plan_cleared = set()
-        self._plan_routes = {}
-        self._load_routes(steps)
-
-        i = 0
-        while i < len(steps):
-            if self._cancel_event.is_set():
-                return self._cancelled(i, len(steps), "", instruction, during=False)
-
-            step = steps[i]
-            if not isinstance(step, dict):
-                message = f"Invalid plan: step {i + 1} is not an object"
-                self.get_logger().error(message)
-                self._publish_status(
-                    "FAILED", instruction=instruction, step_index=i, message=message
-                )
-                return False, message, i
-            cap_name = step.get("capability_name", "")
-            params = step.get("parameters", {})
-
-            self.get_logger().info(f"Step {i + 1}/{len(steps)}: {cap_name}")
-            self._publish_status(
-                "STEP_STARTED", step=cap_name, instruction=instruction, step_index=i
-            )
-
-            success, state_set, state_clear = self._execute_step(
-                cap_name, params, self._step_effects(step)
-            )
-
-            # A cancelled step never counts, whatever it returned
-            if self._cancel_event.is_set():
-                return self._cancelled(i, len(steps), cap_name, instruction, during=True)
-
-            if state_set or state_clear:
-                self._update_state(state_set, state_clear)
-
-            if success:
-                self._publish_status(
-                    "STEP_COMPLETE", step=cap_name, instruction=instruction, step_index=i
-                )
-                i += 1
-                continue
-
-            # ── Step failed — attempt recovery if planner available ──
-            if self._recovery_planner is None:
-                message = f"Step '{cap_name}' failed (no recovery planner)."
-                self.get_logger().error(f"{message} Aborting plan.")
-                self._publish_status(
-                    "FAILED", step=cap_name, instruction=instruction, step_index=i, message=message
-                )
-                return False, message, i
-
-            self.remote_grounding.failed_step = cap_name
-            decision = self._recovery_planner.on_step_failed(
-                failed_step=step,
-                step_index=i,
-                original_instruction=instruction,
-                current_state=set(self._plan_state),
-                error=f"Step '{cap_name}' returned failure",
-                tag_filter=tag_filter,
-                state_clear=set(self._plan_cleared),
-            )
-
-            # Replanning can take a while; a plan cancelled meanwhile stops here
-            if self._cancel_event.is_set():
-                return self._cancelled(i, len(steps), cap_name, instruction, during=True)
-
-            if decision.strategy == "retry":
-                self.get_logger().info(f"Recovery: retrying '{cap_name}'")
-                self._publish_status(
-                    "STEP_RETRY", step=cap_name, instruction=instruction, step_index=i
-                )
-                # Loop will re-execute the same step (i not incremented)
-                continue
-
-            elif decision.strategy == "replan":
-                self.get_logger().info(
-                    f"Recovery: replanned — {len(decision.new_plan.steps)} new step(s)"
-                )
-                self._publish_status(
-                    "REPLANNING",
-                    step=cap_name,
-                    instruction=instruction,
-                    step_index=i,
-                    message=f"{len(decision.new_plan.steps)} new step(s)",
-                )
-                # Replace remaining steps with the new plan, once it passes the check
-                new_steps = [
-                    s.to_dict() if hasattr(s, "to_dict") else s for s in decision.new_plan.steps
-                ]
-                new_steps, problem = self._check_plan_steps(new_steps)
-                if self._cancel_event.is_set():
-                    return self._cancelled(i, len(steps), cap_name, instruction, during=True)
-                if problem:
-                    return self._reject_plan(problem, instruction, status="RECOVERY_FAILED")
-                steps = new_steps
-                self._load_routes(steps)
-                i = 0  # restart from the beginning of the new plan
-                continue
-
-            elif decision.strategy == "fallback":
-                message = f"Step '{cap_name}' failed; {self._run_safe_fallback(i, instruction)}"
-                self._publish_status(
-                    "RECOVERY_FAILED",
-                    step=cap_name,
-                    instruction=instruction,
-                    step_index=i,
-                    message=message,
-                )
-                return False, message, i
-
-            else:  # abort
-                message = f"Step '{cap_name}' failed; recovery aborted: {decision.reason}"
-                self.get_logger().error(f"Recovery: aborting. Reason: {decision.reason}")
-                self._publish_status(
-                    "RECOVERY_FAILED",
-                    step=cap_name,
-                    instruction=instruction,
-                    step_index=i,
-                    message=message,
-                )
-                return False, message, i
-
-        self._publish_status("COMPLETED", instruction=instruction)
-        self.get_logger().info(f"Plan {plan_id} executed successfully.")
-        return True, "Plan completed", -1
-
-    def _execute_step(
-        self, capability_name: str, parameters: dict, effects: tuple | None = None
-    ) -> tuple:
-        """
-        Route a single step to the appropriate dispatch level.
-        Returns (success: bool, state_set: list, state_clear: list): on success,
-        the step's postconditions and delete_conditions (effects, or else
-        filled in from the capability cache).
-        """
-        if effects is None:
-            effects = self._effects_from_cache(capability_name, parameters)
-        success, _, _ = self._dispatch_step(capability_name, parameters)
-        if not success:
-            return False, [], []
-        return True, list(effects[0]), list(effects[1])
-
-    def _dispatch_step(self, capability_name: str, parameters: dict) -> tuple:
-        """Run one step on the robot. Returns (success, state_set, state_clear)."""
-        cap = self._lookup_capability(capability_name)
-
-        # ── Level 2: DispatchConfig ──────────────────────────────────
-        if self._dispatch_config and self._dispatch_config.has(capability_name):
-            return self._dispatch_via_config(capability_name, parameters)
-
-        # ── Level 1 / Level 3: Route via capability interface type ───
-        if cap is None:
-            self.get_logger().error(
-                f"Capability '{capability_name}' is neither routed by the plan nor in "
-                "the cache. Is the GroundingNode broadcasting capabilities?"
-            )
-            return False, [], []
-
-        ros_action = cap.get("ros_action")
-        ros_service = cap.get("ros_service")
-
-        if ros_action:
-            return self._call_action(ros_action, capability_name, parameters), [], []
-
-        elif ros_service:
-            return self._call_service(ros_service, capability_name, parameters), [], []
-
-        self.get_logger().error(f"Capability '{capability_name}' has no ros_action or ros_service.")
-        return False, [], []
-
-    # ------------------------------------------------------------------
-    # Waiting helpers (worker thread only)
-    # ------------------------------------------------------------------
-
-    def _wait_for_future(self, future, timeout_sec, cancellable: bool = False) -> str:
-        """
-        Block the worker until the future completes, the timeout expires,
-        or (if cancellable) the plan is cancelled. The executor completes
-        the future on another thread, so this never spins the node.
-
-        Returns DONE, TIMED_OUT or CANCELLED.
-        """
-        done = threading.Event()
-        future.add_done_callback(lambda _: done.set())
-        deadline = time.monotonic() + timeout_sec
-        while not done.is_set():
-            if cancellable and self._cancel_event.is_set():
-                return CANCELLED
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return TIMED_OUT
-            done.wait(timeout=min(0.1, remaining))
-        return DONE
-
-    def _run_goal(self, client, goal, timeout_sec: float, action_name: str):
-        """
-        Send a goal and wait for its result.
-
-        On timeout or plan cancellation the goal is cancelled on the server
-        before returning, so the robot never keeps executing a step the
-        dispatcher has given up on.
-
-        Returns the GetResult response (with .status and .result), or None
-        if the goal was rejected, timed out or was cancelled.
-        """
-        send_future = client.send_goal_async(goal)
-        outcome = self._wait_for_future(send_future, timeout_sec, cancellable=True)
-        if outcome != DONE:
-            if outcome == TIMED_OUT:
-                self.get_logger().error(
-                    f"Action '{action_name}' did not respond to the goal request "
-                    f"within {timeout_sec}s."
-                )
-            # If the server accepts it later, cancel it straight away
-            send_future.add_done_callback(self._cancel_late_goal)
-            return None
-
-        goal_handle = send_future.result()
-        if goal_handle is None or not goal_handle.accepted:
-            self.get_logger().error(f"Goal rejected by '{action_name}'")
-            return None
-
-        result_future = goal_handle.get_result_async()
-        outcome = self._wait_for_future(result_future, timeout_sec, cancellable=True)
-        if outcome == DONE:
-            return result_future.result()
-
-        if outcome == TIMED_OUT:
-            self.get_logger().error(
-                f"Action '{action_name}' timed out after {timeout_sec}s. Cancelling goal."
-            )
-        else:
-            self.get_logger().warning(f"Plan cancelled. Cancelling goal on '{action_name}'.")
-        self._cancel_goal(goal_handle, result_future, action_name)
-        return None
-
-    def _cancel_goal(self, goal_handle, result_future, action_name: str) -> None:
-        """
-        Cancel a goal and wait until it has actually stopped, so the next
-        step or plan never overlaps with it on the robot.
-        """
-        deadline = time.monotonic() + CANCEL_TIMEOUT_SEC
-        cancel_future = goal_handle.cancel_goal_async()
-        acknowledged = self._wait_for_future(cancel_future, CANCEL_TIMEOUT_SEC) == DONE
-        remaining = max(0.0, deadline - time.monotonic())
-        if not acknowledged or self._wait_for_future(result_future, remaining) != DONE:
-            self.get_logger().error(
-                f"Goal on '{action_name}' did not stop within {CANCEL_TIMEOUT_SEC}s "
-                f"of the cancel request. It may still be running."
-            )
-
-    def _cancel_late_goal(self, send_future) -> None:
-        goal_handle = send_future.result()
-        if goal_handle is not None and goal_handle.accepted:
-            goal_handle.cancel_goal_async()
-
-    def _call_service_once(self, client, request, timeout_sec: float, service_name: str):
-        """
-        Call a service and wait for the response. Services cannot be
-        cancelled, so on timeout or plan cancellation the request is
-        abandoned. Returns the response, or None.
-        """
-        future = client.call_async(request)
-        outcome = self._wait_for_future(future, timeout_sec, cancellable=True)
-        if outcome == DONE:
-            return future.result()
-        client.remove_pending_request(future)
-        if outcome == TIMED_OUT:
-            self.get_logger().error(f"Service '{service_name}' timed out after {timeout_sec}s.")
-        return None
-
-    # ------------------------------------------------------------------
-    # Level 1 — LinguaAction protocol
-    # ------------------------------------------------------------------
-
-    def _call_action(self, action_name: str, cap_name: str, params: dict) -> bool:
-        """
-        Call a ROS 2 action.
-
-        Sends a LinguaAction goal. If no LinguaAction server answers,
-        falls back to _call_action_typed() (Level 3), which fails the
-        step unless a subclass overrides it or demo mode is enabled.
-        """
-        return self._call_lingua_action(action_name, cap_name, params)
-
-    def _call_lingua_action(self, action_name: str, cap_name: str, params: dict) -> bool:
-        """Send a LinguaAction goal to the action server."""
-        if action_name not in self._action_clients:
-            self._action_clients[action_name] = ActionClient(
-                self,
-                LinguaAction,
-                action_name,
-                callback_group=self._callback_group,
-            )
-
-        client = self._action_clients[action_name]
-
-        if not client.wait_for_server(timeout_sec=SERVER_WAIT_SEC):
-            return self._call_action_typed(action_name, cap_name, params)
-
-        goal = LinguaAction.Goal()
-        goal.capability_name = cap_name
-        goal.parameters_json = json.dumps(params)
-
-        self.get_logger().info(f"  → LinguaAction '{action_name}' | {cap_name} | {params}")
-
-        response = self._run_goal(client, goal, self._step_timeout, action_name)
-        if response is None:
-            return False
-
-        result = response.result
-        if not result.success:
-            self.get_logger().error(f"Action '{action_name}' failed: {result.message}")
-
-        # Apply state updates from result
-        if result.state_set or result.state_clear:
-            self._update_state(list(result.state_set), list(result.state_clear))
-
-        return result.success
-
-    def _call_service(self, service_name: str, cap_name: str, params: dict) -> bool:
-        """
-        Call a ROS 2 service.
-
-        Sends a LinguaService request. If no LinguaService server answers,
-        falls back to _call_service_typed() (Level 3).
-        """
-        return self._call_lingua_service(service_name, cap_name, params)
-
-    def _call_lingua_service(self, service_name: str, cap_name: str, params: dict) -> bool:
-        """Send a LinguaService request."""
-        if service_name not in self._service_clients:
-            self._service_clients[service_name] = self.create_client(
-                LinguaService,
-                service_name,
-                callback_group=self._callback_group,
-            )
-
-        client = self._service_clients[service_name]
-
-        if not client.wait_for_service(timeout_sec=SERVER_WAIT_SEC):
-            return self._call_service_typed(service_name, cap_name, params)
-
-        request = LinguaService.Request()
-        request.capability_name = cap_name
-        request.parameters_json = json.dumps(params)
-
-        self.get_logger().info(f"  → LinguaService '{service_name}' | {cap_name} | {params}")
-
-        result = self._call_service_once(client, request, self._step_timeout, service_name)
-        if result is None:
-            return False
-
-        if result.state_set or result.state_clear:
-            self._update_state(list(result.state_set), list(result.state_clear))
-
-        return result.success
-
-    # ------------------------------------------------------------------
-    # Level 2 — DispatchConfig
-    # ------------------------------------------------------------------
-
-    def _dispatch_via_config(self, capability_name: str, parameters: dict) -> tuple:
-        """Dispatch using a registered DispatchConfig mapping."""
-        config = self._dispatch_config
-
-        action_mapping = config.get_action(capability_name)
-        if action_mapping:
-            return self._call_typed_action(action_mapping, parameters)
-
-        service_mapping = config.get_service(capability_name)
-        if service_mapping:
-            return self._call_typed_service(service_mapping, parameters)
-
-        return False, [], []
-
-    def _call_typed_action(self, mapping, parameters: dict) -> tuple:
-        """Call a typed action via a DispatchConfig ActionMapping."""
-        key = f"{mapping.action_name}::{mapping.action_type.__name__}"
-        if key not in self._action_clients:
-            self._action_clients[key] = ActionClient(
-                self,
-                mapping.action_type,
-                mapping.action_name,
-                callback_group=self._callback_group,
-            )
-
-        client = self._action_clients[key]
-        if not client.wait_for_server(timeout_sec=SERVER_WAIT_SEC):
-            self.get_logger().error(f"Action server '{mapping.action_name}' not available.")
-            return False, [], []
-
-        try:
-            goal = mapping.goal_adapter(parameters)
-        except Exception as e:
-            self.get_logger().error(f"goal_adapter for '{mapping.capability_name}' raised: {e}")
-            return False, [], []
-
-        self.get_logger().info(
-            f"  → Config action '{mapping.action_name}' ({mapping.capability_name})"
-        )
-
-        response = self._run_goal(client, goal, mapping.timeout_sec, mapping.action_name)
-        if response is None:
-            return False, [], []
-
-        # Without a result_checker, only a SUCCEEDED goal counts as success
-        if mapping.result_checker:
-            success = mapping.result_checker(response.result)
-        else:
-            success = response.status == GoalStatus.STATUS_SUCCEEDED
-
-        return success, [], []
-
-    def _call_typed_service(self, mapping, parameters: dict) -> tuple:
-        """Call a typed service via a DispatchConfig ServiceMapping."""
-        key = f"{mapping.service_name}::{mapping.service_type.__name__}"
-        if key not in self._service_clients:
-            self._service_clients[key] = self.create_client(
-                mapping.service_type,
-                mapping.service_name,
-                callback_group=self._callback_group,
-            )
-
-        client = self._service_clients[key]
-        if not client.wait_for_service(timeout_sec=SERVER_WAIT_SEC):
-            self.get_logger().error(f"Service '{mapping.service_name}' not available.")
-            return False, [], []
-
-        try:
-            request = mapping.request_adapter(parameters)
-        except Exception as e:
-            self.get_logger().error(f"request_adapter for '{mapping.capability_name}' raised: {e}")
-            return False, [], []
-
-        result = self._call_service_once(client, request, mapping.timeout_sec, mapping.service_name)
-        if result is None:
-            return False, [], []
-
-        success = True
-        if mapping.result_checker:
-            success = mapping.result_checker(result)
-
-        return success, [], []
-
-    # ------------------------------------------------------------------
-    # Level 3 — Override these in subclasses
-    # ------------------------------------------------------------------
-
-    def _call_action_typed(self, action_name: str, cap_name: str, params: dict) -> bool:
-        """
-        Override this in a subclass to call typed actions on existing robots.
-        Called when no LinguaAction server answers on action_name.
-
-        The default fails the step, or simulates it if allow_demo_mode is set.
-        """
-        if self._allow_demo_mode:
-            return self._call_action_demo(action_name, cap_name, params)
-        self.get_logger().error(
-            f"Action server '{action_name}' for '{cap_name}' is not available "
-            f"(waited {SERVER_WAIT_SEC}s). Step failed."
-        )
-        return False
-
-    def _call_service_typed(self, service_name: str, cap_name: str, params: dict) -> bool:
-        """
-        Override this in a subclass to call typed services.
-        Called when no LinguaService server answers on service_name.
-
-        The default fails the step, or simulates it if allow_demo_mode is set.
-        """
-        if self._allow_demo_mode:
-            return self._call_service_demo(service_name, cap_name, params)
-        self.get_logger().error(
-            f"Service '{service_name}' for '{cap_name}' is not available "
-            f"(waited {SERVER_WAIT_SEC}s). Step failed."
-        )
-        return False
-
-    # ------------------------------------------------------------------
-    # Demo mode (only when allow_demo_mode is set)
-    # ------------------------------------------------------------------
-
-    def _call_action_demo(self, action_name: str, cap_name: str, params: dict) -> bool:
-        self.get_logger().warning(
-            f"  → [DEMO] action '{action_name}' unavailable; simulating "
-            f"{cap_name} {params} as successful."
-        )
-        return True
-
-    def _call_service_demo(self, service_name: str, cap_name: str, params: dict) -> bool:
-        self.get_logger().warning(
-            f"  → [DEMO] service '{service_name}' unavailable; simulating "
-            f"{cap_name} {params} as successful."
-        )
-        return True
 
     # ------------------------------------------------------------------
     # Helpers

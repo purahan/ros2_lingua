@@ -439,31 +439,18 @@ The planner automatically resolves capability prerequisites without you hardcodi
 from ros2_lingua_core import Capability, CapabilityRegistry
 
 registry = CapabilityRegistry()
-registry.register(
-    Capability(
-        name="stabilize_robot",
-        description="Balance the robot",
-        ros_action="robot/stabilize",
-        postconditions=["robot_is_balanced"],
-    )
-)
-registry.register(
-    Capability(
-        name="navigate",
-        description="Go somewhere",
-        ros_action="robot/navigate",
-        preconditions=["robot_is_balanced"],
-        postconditions=["robot_at_location"],
-    )
-)
-registry.register(
-    Capability(
-        name="pick_up_object",
-        description="Pick something up",
-        ros_action="robot/pick",
-        preconditions=["robot_at_location", "arm_is_free"],
-    )
-)
+registry.register(Capability(
+    name="stabilize_robot", description="Balance the robot", ros_action="robot/stabilize",
+    postconditions=["robot_is_balanced"],
+))
+registry.register(Capability(
+    name="navigate", description="Go somewhere", ros_action="robot/navigate",
+    preconditions=["robot_is_balanced"], postconditions=["robot_at_location"],
+))
+registry.register(Capability(
+    name="pick_up_object", description="Pick something up", ros_action="robot/pick",
+    preconditions=["robot_at_location", "arm_is_free"],
+))
 
 # The arm is free, but the robot isn't balanced yet
 chain = registry.resolve_chain("pick_up_object", current_state={"arm_is_free"})
@@ -489,25 +476,17 @@ from ros2_lingua_core import Capability, CapabilityParameter, CapabilityRegistry
 
 where = CapabilityParameter("location_name", "string", "Where", enum=["table", "shelf"])
 registry = CapabilityRegistry()
-registry.register(
-    Capability(
-        name="navigate",
-        description="Go somewhere",
-        ros_action="robot/navigate",
-        parameters=[where],
-        postconditions=["at({location_name})"],  # navigate(table) makes at(table) true
-        delete_conditions=["at({*})"],  # ...and every other at(...) false
-    )
-)
-registry.register(
-    Capability(
-        name="place_object",
-        description="Put the held object down",
-        ros_action="robot/place",
-        parameters=[CapabilityParameter("surface_name", "string", "Where to put it")],
-        preconditions=["at({surface_name})"],  # place_object(shelf) needs at(shelf)
-    )
-)
+registry.register(Capability(
+    name="navigate", description="Go somewhere", ros_action="robot/navigate",
+    parameters=[where],
+    postconditions=["at({location_name})"],  # navigate(table) makes at(table) true
+    delete_conditions=["at({*})"],           # ...and every other at(...) false
+))
+registry.register(Capability(
+    name="place_object", description="Put the held object down", ros_action="robot/place",
+    parameters=[CapabilityParameter("surface_name", "string", "Where to put it")],
+    preconditions=["at({surface_name})"],    # place_object(shelf) needs at(shelf)
+))
 registry.set_state("at(table)")
 
 steps = registry.resolve_steps("place_object", parameters={"surface_name": "shelf"})
@@ -575,9 +554,7 @@ from ros2_lingua import LinguaActionServer
 class MyNavigationNode(LinguaActionServer, Node):
     def __init__(self):
         Node.__init__(self, "my_navigation_node")
-        LinguaActionServer.__init__(
-            self, ["navigate_to_location"]
-        )  # serves my_navigation_node/lingua
+        LinguaActionServer.__init__(self, ["navigate_to_location"])  # serves my_navigation_node/lingua
 
     async def execute_capability(self, capability_name, parameters, goal_handle):
         # Run the capability; check goal_handle.is_cancel_requested while working.
@@ -1288,14 +1265,20 @@ ros2_lingua/
 ├── ros2_lingua/                    # ROS 2 interface layer (Python)
 │   ├── ros2_lingua/
 │   │   ├── grounding_node.py       # Exposes GroundingEngine as ROS 2 services
-│   │   ├── dispatcher_node.py      # Executes plans over actions/services
+│   │   ├── dispatcher_node.py      # DispatcherNode: parameters, ROS endpoints, plan intake
+│   │   ├── dispatcher/             # The rest of the dispatcher, split up
+│   │   │   ├── plan_check.py       # Parse plans, check steps against the registry (no ROS)
+│   │   │   ├── config.py           # dispatch_config_module and the recovery.* parameters
+│   │   │   ├── plan_queue.py       # Latest-wins plan queue, cancellation, time budget
+│   │   │   ├── plan_runner.py      # PlanRunnerMixin: run a plan, recovery, outcomes
+│   │   │   └── robot_calls.py      # RobotCallsMixin: LinguaAction/Service, DispatchConfig, Level 3
 │   │   ├── dispatch_config.py      # DispatchConfig: map capabilities to typed actions/services
 │   │   ├── remote_grounding.py     # Lets the dispatcher's recovery replan via lingua/replan
 │   │   ├── lingua_action_server.py # LinguaActionServer: serve LinguaAction from a node
 │   │   └── capability_mixin.py     # LinguaMixin for self-registering Python nodes
 │   ├── launch/
 │   │   └── lingua.launch.py        # Grounding node + dispatcher
-│   ├── test/                       # ROS 2 integration tests (launch_testing)
+│   ├── test/                       # ROS 2 integration tests, and unit tests for dispatcher/
 │   ├── package.xml
 │   └── setup.py
 │

@@ -700,31 +700,18 @@ plan = engine.<span class="tk-fn">ground</span>(<span class="tk-str">"move to po
 <div class="code"><div class="code__bar"><span class="code__lang">Python</span><button class="code__copy" type="button">Copy</button></div><pre tabindex="0"><code><span class="tk-kw">from</span> ros2_lingua_core <span class="tk-kw">import</span> Capability, CapabilityRegistry
 
 registry = <span class="tk-fn">CapabilityRegistry</span>()
-registry.<span class="tk-fn">register</span>(
-    <span class="tk-fn">Capability</span>(
-        name=<span class="tk-str">"stabilize_robot"</span>,
-        description=<span class="tk-str">"Balance the robot"</span>,
-        ros_action=<span class="tk-str">"robot/stabilize"</span>,
-        postconditions=[<span class="tk-str">"robot_is_balanced"</span>],
-    )
-)
-registry.<span class="tk-fn">register</span>(
-    <span class="tk-fn">Capability</span>(
-        name=<span class="tk-str">"navigate"</span>,
-        description=<span class="tk-str">"Go somewhere"</span>,
-        ros_action=<span class="tk-str">"robot/navigate"</span>,
-        preconditions=[<span class="tk-str">"robot_is_balanced"</span>],
-        postconditions=[<span class="tk-str">"robot_at_location"</span>],
-    )
-)
-registry.<span class="tk-fn">register</span>(
-    <span class="tk-fn">Capability</span>(
-        name=<span class="tk-str">"pick_up_object"</span>,
-        description=<span class="tk-str">"Pick something up"</span>,
-        ros_action=<span class="tk-str">"robot/pick"</span>,
-        preconditions=[<span class="tk-str">"robot_at_location"</span>, <span class="tk-str">"arm_is_free"</span>],
-    )
-)
+registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
+    name=<span class="tk-str">"stabilize_robot"</span>, description=<span class="tk-str">"Balance the robot"</span>, ros_action=<span class="tk-str">"robot/stabilize"</span>,
+    postconditions=[<span class="tk-str">"robot_is_balanced"</span>],
+))
+registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
+    name=<span class="tk-str">"navigate"</span>, description=<span class="tk-str">"Go somewhere"</span>, ros_action=<span class="tk-str">"robot/navigate"</span>,
+    preconditions=[<span class="tk-str">"robot_is_balanced"</span>], postconditions=[<span class="tk-str">"robot_at_location"</span>],
+))
+registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
+    name=<span class="tk-str">"pick_up_object"</span>, description=<span class="tk-str">"Pick something up"</span>, ros_action=<span class="tk-str">"robot/pick"</span>,
+    preconditions=[<span class="tk-str">"robot_at_location"</span>, <span class="tk-str">"arm_is_free"</span>],
+))
 
 <span class="tk-com"># The arm is free, but the robot isn't balanced yet</span>
 chain = registry.<span class="tk-fn">resolve_chain</span>(<span class="tk-str">"pick_up_object"</span>, current_state={<span class="tk-str">"arm_is_free"</span>})
@@ -740,25 +727,17 @@ chain = registry.<span class="tk-fn">resolve_chain</span>(<span class="tk-str">"
 
 where = <span class="tk-fn">CapabilityParameter</span>(<span class="tk-str">"location_name"</span>, <span class="tk-str">"string"</span>, <span class="tk-str">"Where"</span>, enum=[<span class="tk-str">"table"</span>, <span class="tk-str">"shelf"</span>])
 registry = <span class="tk-fn">CapabilityRegistry</span>()
-registry.<span class="tk-fn">register</span>(
-    <span class="tk-fn">Capability</span>(
-        name=<span class="tk-str">"navigate"</span>,
-        description=<span class="tk-str">"Go somewhere"</span>,
-        ros_action=<span class="tk-str">"robot/navigate"</span>,
-        parameters=[where],
-        postconditions=[<span class="tk-str">"at({location_name})"</span>],  <span class="tk-com"># navigate(table) makes at(table) true</span>
-        delete_conditions=[<span class="tk-str">"at({*})"</span>],  <span class="tk-com"># ...and every other at(...) false</span>
-    )
-)
-registry.<span class="tk-fn">register</span>(
-    <span class="tk-fn">Capability</span>(
-        name=<span class="tk-str">"place_object"</span>,
-        description=<span class="tk-str">"Put the held object down"</span>,
-        ros_action=<span class="tk-str">"robot/place"</span>,
-        parameters=[<span class="tk-fn">CapabilityParameter</span>(<span class="tk-str">"surface_name"</span>, <span class="tk-str">"string"</span>, <span class="tk-str">"Where to put it"</span>)],
-        preconditions=[<span class="tk-str">"at({surface_name})"</span>],  <span class="tk-com"># place_object(shelf) needs at(shelf)</span>
-    )
-)
+registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
+    name=<span class="tk-str">"navigate"</span>, description=<span class="tk-str">"Go somewhere"</span>, ros_action=<span class="tk-str">"robot/navigate"</span>,
+    parameters=[where],
+    postconditions=[<span class="tk-str">"at({location_name})"</span>],  <span class="tk-com"># navigate(table) makes at(table) true</span>
+    delete_conditions=[<span class="tk-str">"at({*})"</span>],           <span class="tk-com"># ...and every other at(...) false</span>
+))
+registry.<span class="tk-fn">register</span>(<span class="tk-fn">Capability</span>(
+    name=<span class="tk-str">"place_object"</span>, description=<span class="tk-str">"Put the held object down"</span>, ros_action=<span class="tk-str">"robot/place"</span>,
+    parameters=[<span class="tk-fn">CapabilityParameter</span>(<span class="tk-str">"surface_name"</span>, <span class="tk-str">"string"</span>, <span class="tk-str">"Where to put it"</span>)],
+    preconditions=[<span class="tk-str">"at({surface_name})"</span>],    <span class="tk-com"># place_object(shelf) needs at(shelf)</span>
+))
 registry.<span class="tk-fn">set_state</span>(<span class="tk-str">"at(table)"</span>)
 
 steps = registry.<span class="tk-fn">resolve_steps</span>(<span class="tk-str">"place_object"</span>, parameters={<span class="tk-str">"surface_name"</span>: <span class="tk-str">"shelf"</span>})
@@ -803,9 +782,7 @@ NAVIGATE = <span class="tk-fn">Capability</span>(
 <span class="tk-kw">class</span> <span class="tk-fn">MyNavigationNode</span>(LinguaActionServer, Node):
     <span class="tk-kw">def</span> <span class="tk-fn">__init__</span>(<span class="tk-kw">self</span>):
         Node.<span class="tk-fn">__init__</span>(<span class="tk-kw">self</span>, <span class="tk-str">"my_navigation_node"</span>)
-        LinguaActionServer.<span class="tk-fn">__init__</span>(
-            <span class="tk-kw">self</span>, [<span class="tk-str">"navigate_to_location"</span>]
-        )  <span class="tk-com"># serves my_navigation_node/lingua</span>
+        LinguaActionServer.<span class="tk-fn">__init__</span>(<span class="tk-kw">self</span>, [<span class="tk-str">"navigate_to_location"</span>])  <span class="tk-com"># serves my_navigation_node/lingua</span>
 
     <span class="tk-kw">async</span> <span class="tk-kw">def</span> <span class="tk-fn">execute_capability</span>(<span class="tk-kw">self</span>, capability_name, parameters, goal_handle):
         <span class="tk-com"># Run the capability; check goal_handle.is_cancel_requested while working.</span>
@@ -1234,14 +1211,20 @@ plan = <span class="tk-fn">GroundingEngine</span>(registry, <span class="tk-fn">
 ├── ros2_lingua/                    # ROS 2 interface layer (Python)
 │   ├── ros2_lingua/
 │   │   ├── grounding_node.py       # Exposes GroundingEngine as ROS 2 services
-│   │   ├── dispatcher_node.py      # Executes plans over actions/services
+│   │   ├── dispatcher_node.py      # DispatcherNode: parameters, ROS endpoints, plan intake
+│   │   ├── dispatcher/             # The rest of the dispatcher, split up
+│   │   │   ├── plan_check.py       # Parse plans, check steps against the registry (no ROS)
+│   │   │   ├── config.py           # dispatch_config_module and the recovery.* parameters
+│   │   │   ├── plan_queue.py       # Latest-wins plan queue, cancellation, time budget
+│   │   │   ├── plan_runner.py      # PlanRunnerMixin: run a plan, recovery, outcomes
+│   │   │   └── robot_calls.py      # RobotCallsMixin: LinguaAction/Service, DispatchConfig, Level 3
 │   │   ├── dispatch_config.py      # DispatchConfig: map capabilities to typed actions/services
 │   │   ├── remote_grounding.py     # Lets the dispatcher's recovery replan via lingua/replan
 │   │   ├── lingua_action_server.py # LinguaActionServer: serve LinguaAction from a node
 │   │   └── capability_mixin.py     # LinguaMixin for self-registering Python nodes
 │   ├── launch/
 │   │   └── lingua.launch.py        # Grounding node + dispatcher
-│   ├── test/                       # ROS 2 integration tests (launch_testing)
+│   ├── test/                       # ROS 2 integration tests, and unit tests for dispatcher/
 │   ├── package.xml
 │   └── setup.py
 │

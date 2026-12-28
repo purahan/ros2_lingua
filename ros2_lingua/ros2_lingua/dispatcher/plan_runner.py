@@ -73,7 +73,7 @@ class PlanRunnerMixin:
         if timed_out:
             return self._plan_timed_out_outcome(i, cap_name if during else "", reason, instruction)
         where = "during" if during else "before"
-        self.get_logger().warn(f"Plan cancelled {where} step {i + 1}/{total}: {reason}")
+        self.get_logger().warning(f"Plan cancelled {where} step {i + 1}/{total}: {reason}")
         self._publish_status(
             "CANCELLED",
             step=cap_name if during else "",
@@ -117,7 +117,7 @@ class PlanRunnerMixin:
         """
         fallback_name = self._recovery_planner.config.safe_fallback
         fallback_params = self._recovery_planner.config.safe_fallback_params
-        self.get_logger().warn(f"Recovery: executing fallback '{fallback_name}'")
+        self.get_logger().warning(f"Recovery: executing fallback '{fallback_name}'")
         fallback, problem = self._check_plan_steps(
             [{"capability_name": fallback_name, "parameters": fallback_params}]
         )
@@ -154,7 +154,7 @@ class PlanRunnerMixin:
         if tag_filter is not None and (
             not isinstance(tag_filter, list) or not all(isinstance(t, str) for t in tag_filter)
         ):
-            self.get_logger().warn("Plan has an invalid 'tag_filter'; replanning without one.")
+            self.get_logger().warning("Plan has an invalid 'tag_filter'; replanning without one.")
             tag_filter = None
         total = len(steps)
         plan_id = plan_data["plan_id"]
@@ -176,7 +176,7 @@ class PlanRunnerMixin:
         # the grounding node publishes with the plan; _update_state keeps it current.
         snapshot = plan_data.get("state", [])
         if not isinstance(snapshot, list) or not all(isinstance(t, str) for t in snapshot):
-            self.get_logger().warn("Plan has an invalid 'state' snapshot; ignoring it.")
+            self.get_logger().warning("Plan has an invalid 'state' snapshot; ignoring it.")
             snapshot = []
         self._plan_state = set(snapshot)
         self._plan_cleared = set()

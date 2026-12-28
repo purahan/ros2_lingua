@@ -30,6 +30,8 @@ class Logger:
     def warn(self, msg):
         self.lines.append(("warn", msg))
 
+    warning = warn
+
     def error(self, msg):
         self.lines.append(("error", msg))
 

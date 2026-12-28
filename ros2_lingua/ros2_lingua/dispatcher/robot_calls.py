@@ -138,7 +138,7 @@ class RobotCallsMixin:
                 f"Action '{action_name}' timed out after {timeout_sec}s. Cancelling goal."
             )
         else:
-            self.get_logger().warn(f"Plan cancelled. Cancelling goal on '{action_name}'.")
+            self.get_logger().warning(f"Plan cancelled. Cancelling goal on '{action_name}'.")
         self._cancel_goal(goal_handle, result_future, action_name)
         return None
 
@@ -390,14 +390,14 @@ class RobotCallsMixin:
     # ------------------------------------------------------------------
 
     def _call_action_demo(self, action_name: str, cap_name: str, params: dict) -> bool:
-        self.get_logger().warn(
+        self.get_logger().warning(
             f"  → [DEMO] action '{action_name}' unavailable; simulating "
             f"{cap_name} {params} as successful."
         )
         return True
 
     def _call_service_demo(self, service_name: str, cap_name: str, params: dict) -> bool:
-        self.get_logger().warn(
+        self.get_logger().warning(
             f"  → [DEMO] service '{service_name}' unavailable; simulating "
             f"{cap_name} {params} as successful."
         )

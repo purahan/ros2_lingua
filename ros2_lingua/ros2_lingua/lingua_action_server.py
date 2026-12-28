@@ -130,7 +130,7 @@ class LinguaActionServer:
     def _lingua_goal_callback(self, goal_request):
         cap_name = goal_request.capability_name
         if cap_name not in self._lingua_capabilities:
-            self.get_logger().warn(  # type: ignore
+            self.get_logger().warning(  # type: ignore
                 f"LinguaActionServer: rejecting unknown capability '{cap_name}'"
             )
             return GoalResponse.REJECT

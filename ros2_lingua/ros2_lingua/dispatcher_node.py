@@ -303,12 +303,12 @@ class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
         )
         self.get_logger().info(f"DispatcherNode ready ({recovery_status}).")
         if not self._verify_plans:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "verify_plans is OFF: plans run without being checked against the "
                 "registry. Any process on the graph can send the robot any step."
             )
         if self._allow_demo_mode:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 "allow_demo_mode is ON: steps whose server is unavailable are "
                 "SIMULATED and reported as successful. Never use this on a real robot."
             )
@@ -417,7 +417,7 @@ class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
 
     def _handle_cancel(self, request, response):
         """Service callback to cancel the running plan and any queued plan."""
-        self.get_logger().warn("Cancellation requested via lingua/cancel service.")
+        self.get_logger().warning("Cancellation requested via lingua/cancel service.")
         pending = self._plans.cancel_all("Cancelled via lingua/cancel")
         if pending is not None:
             pending.finish(False, "Cancelled via lingua/cancel before it started")
@@ -472,7 +472,7 @@ class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
         """Remember the routing that plan steps carry (from the GroundingNode)."""
         routes, invalid = plan_routes(steps)
         for name in invalid:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f"Ignoring invalid routing in plan step '{name}'; using the capability cache."
             )
         self._plan_routes.update(routes)
@@ -496,7 +496,9 @@ class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
             return [], []
         effects, error = effects_from_capability(data, parameters)
         if error is not None:
-            self.get_logger().warn(f"Cached capability '{capability_name}' is unreadable: {error}")
+            self.get_logger().warning(
+                f"Cached capability '{capability_name}' is unreadable: {error}"
+            )
         return effects
 
     def _wait_for_capability(self, name: str) -> dict | None:
@@ -546,14 +548,14 @@ class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
         self._plan_cleared.difference_update(set(set_tokens) - set(clear_tokens))
 
         if not self._state_client.wait_for_service(timeout_sec=2.0):
-            self.get_logger().warn("lingua/update_state not available — state update skipped.")
+            self.get_logger().warning("lingua/update_state not available — state update skipped.")
             return
         req = UpdateState.Request()
         req.state_json = json.dumps({"set": set_tokens, "clear": clear_tokens})
         future = self._state_client.call_async(req)
         if self._wait_for_future(future, 3.0) != DONE:
             self._state_client.remove_pending_request(future)
-            self.get_logger().warn("State update timed out.")
+            self.get_logger().warning("State update timed out.")
 
     def _publish_status(
         self,

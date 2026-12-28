@@ -212,7 +212,9 @@ TEST_F(LinguaActionServerTest, ServesOnNodeNameSlashLingua)
 {
   auto node = std::make_shared<rclcpp::Node>("named_robot", kNamespace);
   lingua::LinguaActionServer named(
-    node, {{"echo", [](const lingua::LinguaGoal &) {return lingua::ActionResult{true, "", {}, {}};}}});
+    node, {{"echo", [](const lingua::LinguaGoal &) {
+        return lingua::ActionResult{true, "", {}, {}};
+      }}});
   EXPECT_EQ(named.action_name(), "named_robot/lingua");
   EXPECT_EQ(named.capability_names(), std::vector<std::string>{"echo"});
 }

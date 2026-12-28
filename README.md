@@ -1322,16 +1322,20 @@ ros2_lingua/
 │   └── setup.py
 │
 ├── .github/
-│   └── workflows/                  # CI: lint, unit tests, integration tests
+│   └── workflows/                  # CI: lint, unit tests, integration tests; releases from tags
 ├── docs/                           # Source for purahan.github.io/ros2_lingua/
 ├── examples/
 │   ├── humanoid_demo/
 │   │   └── humanoid_demo.py        # Runnable demo, zero ROS 2 setup needed
 │   └── integration_examples.py     # Integration patterns to copy and adapt (not runnable as-is)
+├── scripts/
+│   ├── bump_version.py             # Set or check the version in every package at once
+│   └── release_notes.py            # A version's CHANGELOG.md section, for its GitHub release
 ├── ruff.toml                       # Python linting config
 ├── .gitignore
 ├── CHANGELOG.md                    # What changed in each release, and how to upgrade
 ├── CONTRIBUTING.md
+├── RELEASING.md                    # How to make a release
 ├── LICENSE
 └── README.md
 ```

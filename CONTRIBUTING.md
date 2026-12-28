@@ -12,6 +12,7 @@ Thanks for taking the time to contribute! This document covers everything you ne
 - [C++ Contributions](#c-contributions)
 - [Before Submitting a PR](#before-submitting-a-pr)
 - [Areas That Need Help](#areas-that-need-help)
+- [Releasing](#releasing)
 
 ---
 
@@ -182,6 +183,14 @@ AI coding assistants are fine. Please say in the PR description that you used on
 
 If you're using `ros2_lingua` on a real robot, we'd especially love to hear 
 about it — open an issue and tell us what you're building.
+
+---
+
+## Releasing
+
+Maintainers: the release steps are in [RELEASING.md](./RELEASING.md). Never edit version numbers by hand; `python3 scripts/bump_version.py X.Y.Z` sets every one, and CI fails a PR whose version strings disagree.
+
+---
 
 ## Questions and Ideas
 

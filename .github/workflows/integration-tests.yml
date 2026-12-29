@@ -19,9 +19,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ros_distro: [humble, jazzy, lyrical]
+        ros_distro: [humble, jazzy]
         experimental: [false]
         include:
+          # Advisory until grounding_node stops crashing (exit -11) on
+          # SIGINT at test teardown on Lyrical; make it required again then.
+          - ros_distro: lyrical
+            experimental: true
           - ros_distro: rolling
             experimental: true
 

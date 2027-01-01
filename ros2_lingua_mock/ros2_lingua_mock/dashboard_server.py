@@ -3,10 +3,11 @@ import http.server
 import os
 import threading
 
-import rclpy
 from ament_index_python.packages import get_package_prefix
-from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
+
+from ros2_lingua.node_runner import run_node
 
 PACKAGE_NAME = "ros2_lingua_mock"
 DEFAULT_PORT = 8080
@@ -58,18 +59,7 @@ class DashboardServerNode(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = DashboardServerNode()
-    executor = SingleThreadedExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        rclpy.try_shutdown()  # SIGINT may already have shut the context down
+    run_node(DashboardServerNode, SingleThreadedExecutor, args=args)
 
 
 if __name__ == "__main__":

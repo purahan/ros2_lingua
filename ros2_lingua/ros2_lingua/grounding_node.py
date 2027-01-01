@@ -21,15 +21,14 @@ a dispatcher that starts late must not run an old plan.
 
 import json
 import os
-from contextlib import suppress
 
-import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Empty, String
 
+from ros2_lingua.node_runner import run_node
 from ros2_lingua_core import (
     Capability,
     CapabilityRegistry,
@@ -359,19 +358,7 @@ class GroundingNode(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = GroundingNode()
-    executor = MultiThreadedExecutor(num_threads=2)
-    try:
-        executor.add_node(node)
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        with suppress(Exception):
-            rclpy.shutdown()
+    run_node(GroundingNode, lambda: MultiThreadedExecutor(num_threads=2), args=args)
 
 
 if __name__ == "__main__":

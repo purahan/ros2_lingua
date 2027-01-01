@@ -60,7 +60,6 @@ import json
 import threading
 import time
 
-import rclpy
 from rclpy.action import ActionServer, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -88,6 +87,7 @@ from ros2_lingua.dispatcher.robot_calls import (  # noqa: F401 (re-exported)
     TIMED_OUT,
     RobotCallsMixin,
 )
+from ros2_lingua.node_runner import run_node
 from ros2_lingua.remote_grounding import RemoteGrounding
 from ros2_lingua_core import (
     ParameterValidator,
@@ -590,19 +590,7 @@ class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = DispatcherNode()
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        with contextlib.suppress(Exception):
-            rclpy.shutdown()
+    run_node(DispatcherNode, lambda: MultiThreadedExecutor(), args=args)
 
 
 if __name__ == "__main__":

@@ -190,6 +190,22 @@ source install/setup.bash
 
 colcon finds all five packages inside the cloned repository, so there's nothing to copy.
 
+### Only the core, without ROS
+
+`ros2_lingua_core` is plain Python, so you can use it on its own in a simulator, a notebook or with other middleware. Releases after 0.2.0 are on PyPI:
+
+```bash
+pip install "ros2-lingua-core[ollama]"   # or [openai], [anthropic], [all]
+```
+
+0.2.0 isn't on PyPI. For the latest `main`, install from GitHub:
+
+```bash
+pip install "ros2-lingua-core[ollama] @ git+https://github.com/purahan/ros2_lingua.git#subdirectory=ros2_lingua_core"
+```
+
+In a ROS workspace, use the colcon build above instead: it includes the core.
+
 ---
 
 ## Quick Start
@@ -1259,6 +1275,7 @@ ros2_lingua/
 │   ├── tests/
 │   │   ├── test_core.py            # Unit tests, no ROS required
 │   │   └── test_eval.py            # Tests for the evaluation runner and cases
+│   ├── README.md                   # The package's page on PyPI
 │   ├── package.xml
 │   └── setup.py
 │
@@ -1322,7 +1339,7 @@ ros2_lingua/
 │   └── setup.py
 │
 ├── .github/
-│   └── workflows/                  # CI: lint, unit tests, integration tests; releases from tags
+│   └── workflows/                  # CI: lint, unit tests, integration tests; releases and PyPI from tags
 ├── docs/                           # Source for purahan.github.io/ros2_lingua/
 ├── examples/
 │   ├── humanoid_demo/

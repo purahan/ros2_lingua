@@ -64,3 +64,36 @@ jobs:
           name: coverage-report
           path: ros2_lingua_core/coverage.xml
           retention-days: 7
+
+  # What `pip install ros2-lingua-core` gives people: build the package, install
+  # the wheel in a clean virtualenv without ROS, and test the installed copy.
+  package:
+    name: Core package (wheel)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      # The wheel is built from the sdist, so this checks both
+      - name: Build the sdist and wheel
+        run: |
+          pip install build twine
+          python -m build ros2_lingua_core --outdir dist
+          twine check --strict dist/*
+
+      # From outside the repository, so the source folder can't be imported instead
+      - name: Test the installed wheel
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv venv
+          venv/bin/pip install "$(ls "$GITHUB_WORKSPACE"/dist/*.whl)[dev]"
+          venv/bin/python -c "
+          import ros2_lingua_core as core
+          print(core.__version__, core.__file__)
+          assert 'site-packages' in core.__file__"
+          venv/bin/pytest "$GITHUB_WORKSPACE/ros2_lingua_core/tests" -q
+          venv/bin/python -m ros2_lingua_core.eval --backend mock --quiet --fail-under 100

@@ -1,6 +1,6 @@
 # Releasing ros2_lingua
 
-A release is one version for all five packages, set everywhere at once, a changelog section, and a `vX.Y.Z` tag on `main`. Pushing the tag creates the GitHub release.
+A release is one version for all five packages, set everywhere at once, a changelog section, and a `vX.Y.Z` tag on `main`. Pushing the tag creates the GitHub release and publishes `ros2_lingua_core` to PyPI.
 
 Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.x.0) may break things; list those changes under "Upgrading" in the changelog.
 
@@ -56,12 +56,12 @@ python3 scripts/bump_version.py --check   # what CI runs
    git push origin v0.3.0
    ```
 
-5. **The Release workflow** (`.github/workflows/release.yml`) then checks that:
+5. **The Release workflow** (`.github/workflows/release.yml`) builds `ros2_lingua_core`, then checks that:
    - every version string is `0.3.0`;
    - the tag is on `main`;
    - `CHANGELOG.md` has a dated `## [0.3.0]` section that isn't empty.
 
-   If they pass, it creates the GitHub release `v0.3.0` with that section as its notes. If one fails, the job says which file or section is wrong and no release is created. Fix it on `main` with a new PR, then move the tag to the fixed commit:
+   If they pass, it creates the GitHub release `v0.3.0` with that section as its notes, then publishes the package to PyPI. If one fails, the job says which file or section is wrong and nothing is released. Fix it on `main` with a new PR, then move the tag to the fixed commit:
 
    ```bash
    git tag -d v0.3.0 && git push origin :refs/tags/v0.3.0
@@ -69,9 +69,31 @@ python3 scripts/bump_version.py --check   # what CI runs
 
    and tag again from step 4.
 
-## PyPI and the ROS buildfarm
+   Only move a tag when nothing was released. A version can be uploaded to PyPI once, ever: if 0.3.0 is on PyPI and something is wrong with it, release 0.3.1.
 
-These aren't automated yet. When they are, they run from the same tag:
+## PyPI
 
-- **PyPI** ([#111](https://github.com/purahan/ros2_lingua/issues/111), [#114](https://github.com/purahan/ros2_lingua/issues/114)): a publish job in the Release workflow will build `ros2_lingua_core` and upload it to PyPI as `ros2-lingua-core` with Trusted Publishing, after the version checks pass.
-- **ROS buildfarm** ([#110](https://github.com/purahan/ros2_lingua/issues/110), [#113](https://github.com/purahan/ros2_lingua/issues/113)): after the GitHub release, `bloom-release` for each supported distro, which opens a pull request on [ros/rosdistro](https://github.com/ros/rosdistro). The packages' `CHANGELOG.rst` files need updating before that; #110 adds them.
+`ros2_lingua_core` is published as [`ros2-lingua-core`](https://pypi.org/project/ros2-lingua-core/) with [Trusted Publishing](https://docs.pypi.org/trusted-publishers/): PyPI trusts this repository's Release workflow, so there is no API token to store.
+
+That trust has to be set up once by the maintainer ([#114](https://github.com/purahan/ros2_lingua/issues/114)). Add a pending publisher on both sites with these values:
+
+| | [PyPI](https://pypi.org/manage/account/publishing/) | [TestPyPI](https://test.pypi.org/manage/account/publishing/) |
+|---|---|---|
+| Project name | `ros2-lingua-core` | `ros2-lingua-core` |
+| Owner / repository | `purahan` / `ros2_lingua` | `purahan` / `ros2_lingua` |
+| Workflow | `release.yml` | `release.yml` |
+| Environment | `pypi` | `testpypi` |
+
+To approve each upload yourself, add required reviewers to the `pypi` environment in the repository settings.
+
+**Rehearse before a release.** After bumping the version, run the workflow by hand on that branch. It publishes to TestPyPI only:
+
+```bash
+gh workflow run release.yml --ref <branch>
+```
+
+**If only the PyPI job fails**, for example because the publisher isn't set up yet, the GitHub release stays as it is. Fix the cause and re-run the failed job; don't move the tag.
+
+## ROS buildfarm
+
+Not automated yet ([#110](https://github.com/purahan/ros2_lingua/issues/110), [#113](https://github.com/purahan/ros2_lingua/issues/113)): after the GitHub release, `bloom-release` for each supported distro, which opens a pull request on [ros/rosdistro](https://github.com/ros/rosdistro). The packages' `CHANGELOG.rst` files need updating before that; #110 adds them.

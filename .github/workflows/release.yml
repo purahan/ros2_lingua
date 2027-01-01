@@ -2,18 +2,51 @@ name: Release
 
 # Pushing a vX.Y.Z tag creates the GitHub release, once the tag checks out:
 # it is on main, every version string in the repo is X.Y.Z, and CHANGELOG.md
-# has a section for X.Y.Z, which becomes the release notes. See RELEASING.md.
+# has a section for X.Y.Z, which becomes the release notes. ros2_lingua_core
+# is then published to PyPI. See RELEASING.md.
+#
+# Running the workflow by hand is a rehearsal: it builds the package and
+# publishes it to TestPyPI, and touches neither GitHub releases nor PyPI.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
+  build:
+    name: Build ros2_lingua_core
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Build and check the sdist and wheel
+        run: |
+          pip install build twine
+          python -m build ros2_lingua_core --outdir dist
+          twine check --strict dist/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
   release:
     name: GitHub release
+    needs: build
+    if: github.event_name == 'push'
     runs-on: ubuntu-22.04
     permissions:
       contents: write  # create the release
@@ -52,3 +85,46 @@ jobs:
             --title "$TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             --verify-tag
+
+  # PyPI and TestPyPI use Trusted Publishing: they trust this workflow file and
+  # environment, so no API token is stored. The publish action is pinned to a
+  # commit because it runs with the right to publish.
+  pypi:
+    name: Publish to PyPI
+    needs: release  # only after the tag checks passed
+    runs-on: ubuntu-22.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/ros2-lingua-core/
+    permissions:
+      id-token: write  # Trusted Publishing
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+
+  testpypi:
+    name: Publish to TestPyPI
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/ros2-lingua-core/
+    permissions:
+      id-token: write  # Trusted Publishing
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true  # a version can only be uploaded once

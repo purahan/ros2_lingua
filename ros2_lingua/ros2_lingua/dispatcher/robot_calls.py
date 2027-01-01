@@ -19,7 +19,7 @@ This is a mixin rather than a separate object so that subclasses of
 DispatcherNode keep overriding the Level 3 methods and calling super()
 exactly as before. It runs on the worker thread and uses these from the node:
 get_logger(), create_client(), _callback_group, _cancel_event,
-_action_clients, _service_clients, _step_timeout, _allow_demo_mode,
+_shutdown_event, _action_clients, _service_clients, _step_timeout, _allow_demo_mode,
 _dispatch_config, _lookup_capability() and _update_state().
 """
 
@@ -35,6 +35,10 @@ from ros2_lingua_interfaces.srv import LinguaService
 
 # How long to wait for a cancel request to be acknowledged by an action server
 CANCEL_TIMEOUT_SEC = 5.0
+
+# The same while the dispatcher is shutting down. Shorter than
+# node_runner.STOP_TIMEOUT_SEC, so the plan can still report how it ended.
+SHUTDOWN_CANCEL_TIMEOUT_SEC = 2.0
 
 # How long to wait for a server to appear before treating it as unavailable
 SERVER_WAIT_SEC = 5.0
@@ -113,6 +117,9 @@ class RobotCallsMixin:
         """
         send_future = client.send_goal_async(goal)
         outcome = self._wait_for_future(send_future, timeout_sec, cancellable=True)
+        if outcome == CANCELLED and self._shutdown_event.is_set():
+            # Nobody will be here to cancel it later, so wait for the answer
+            outcome = self._wait_for_future(send_future, SHUTDOWN_CANCEL_TIMEOUT_SEC / 2)
         if outcome != DONE:
             if outcome == TIMED_OUT:
                 self.get_logger().error(
@@ -147,13 +154,15 @@ class RobotCallsMixin:
         Cancel a goal and wait until it has actually stopped, so the next
         step or plan never overlaps with it on the robot.
         """
-        deadline = time.monotonic() + CANCEL_TIMEOUT_SEC
+        shutting_down = self._shutdown_event.is_set()
+        timeout = SHUTDOWN_CANCEL_TIMEOUT_SEC if shutting_down else CANCEL_TIMEOUT_SEC
+        deadline = time.monotonic() + timeout
         cancel_future = goal_handle.cancel_goal_async()
-        acknowledged = self._wait_for_future(cancel_future, CANCEL_TIMEOUT_SEC) == DONE
+        acknowledged = self._wait_for_future(cancel_future, timeout) == DONE
         remaining = max(0.0, deadline - time.monotonic())
         if not acknowledged or self._wait_for_future(result_future, remaining) != DONE:
             self.get_logger().error(
-                f"Goal on '{action_name}' did not stop within {CANCEL_TIMEOUT_SEC}s "
+                f"Goal on '{action_name}' did not stop within {timeout}s "
                 f"of the cancel request. It may still be running."
             )
 
@@ -205,6 +214,8 @@ class RobotCallsMixin:
 
         if not client.wait_for_server(timeout_sec=SERVER_WAIT_SEC):
             return self._call_action_typed(action_name, cap_name, params)
+        if self._cancel_event.is_set():  # cancelled while waiting for the server
+            return False
 
         goal = LinguaAction.Goal()
         goal.capability_name = cap_name
@@ -248,6 +259,8 @@ class RobotCallsMixin:
 
         if not client.wait_for_service(timeout_sec=SERVER_WAIT_SEC):
             return self._call_service_typed(service_name, cap_name, params)
+        if self._cancel_event.is_set():  # cancelled while waiting for the server
+            return False
 
         request = LinguaService.Request()
         request.capability_name = cap_name
@@ -297,6 +310,8 @@ class RobotCallsMixin:
         if not client.wait_for_server(timeout_sec=SERVER_WAIT_SEC):
             self.get_logger().error(f"Action server '{mapping.action_name}' not available.")
             return False, [], []
+        if self._cancel_event.is_set():  # cancelled while waiting for the server
+            return False, [], []
 
         try:
             goal = mapping.goal_adapter(parameters)
@@ -333,6 +348,8 @@ class RobotCallsMixin:
         client = self._service_clients[key]
         if not client.wait_for_service(timeout_sec=SERVER_WAIT_SEC):
             self.get_logger().error(f"Service '{mapping.service_name}' not available.")
+            return False, [], []
+        if self._cancel_event.is_set():  # cancelled while waiting for the server
             return False, [], []
 
         try:

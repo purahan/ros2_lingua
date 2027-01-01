@@ -21,6 +21,7 @@ All notable changes to ros2_lingua. The format follows [Keep a Changelog](https:
 
 - `AnthropicBackend` works with the current `anthropic` package: version 1.0 of the SDK removed `temperature` from `messages.create()`, so every call failed. It is now passed only to SDK versions that accept it.
 - The grounding, dispatcher and mock nodes shut down cleanly on SIGINT and SIGTERM. rclpy's signal handling could free memory that its signal thread was still reading, so a node sometimes crashed on exit (seen on Lyrical), and a busy node could exit with a traceback. The nodes now handle the signals themselves, through `ros2_lingua.node_runner.run_node()`.
+- Stopping the dispatcher in the middle of a plan now ends the plan properly: it cancels the step on the robot, waits up to 2 seconds for the robot to stop, reports `CANCELLED`, and answers the `lingua/execute` client. Before, it exited after 5 seconds with a traceback and never reported the outcome. A step is also no longer sent if the plan was cancelled while waiting for the robot's server to appear.
 
 ## [0.2.0] - 2026-12-07
 

@@ -8,6 +8,7 @@ clients whose futures the test completes, so no ROS graph is needed.
 
 import json
 import threading
+import time
 import types
 
 import pytest
@@ -111,6 +112,7 @@ class Host(RobotCallsMixin):
         self._logger = Logger()
         self._callback_group = None
         self._cancel_event = threading.Event()
+        self._shutdown_event = threading.Event()
         self._action_clients = {}
         self._service_clients = {}
         self._step_timeout = 1.0
@@ -238,6 +240,26 @@ class TestRunGoal:
         client.send_future.set_result(late)
         assert late.cancel_requests == 0
 
+    def test_goal_accepted_during_shutdown_is_cancelled_before_returning(self, host):
+        client = ActionClient()
+        host._cancel_event.set()
+        host._shutdown_event.set()
+        handle = GoalHandle()
+        accept = threading.Timer(0.1, client.send_future.set_result, args=(handle,))
+        accept.start()
+        assert host._run_goal(client, "goal", 2.0, "robot/lingua") is None
+        assert handle.cancel_requests == 1
+
+    def test_shutdown_waits_less_for_the_goal_to_stop(self, host, monkeypatch):
+        monkeypatch.setattr(robot_calls, "SHUTDOWN_CANCEL_TIMEOUT_SEC", 0.05)
+        client = ActionClient(send_future=done_future(GoalHandle(stops=False)))
+        host._cancel_event.set()
+        host._shutdown_event.set()
+        started = time.monotonic()
+        assert host._run_goal(client, "goal", 2.0, "robot/lingua") is None
+        assert time.monotonic() - started < 1.0
+        assert "may still be running" in host.get_logger().text("error")
+
 
 # --- _call_service_once ------------------------------------------------------
 
@@ -290,6 +312,13 @@ class TestLinguaAction:
         assert not host._call_action("robot/lingua", "navigate", {})
         assert "is not available" in host.get_logger().text("error")
 
+    def test_nothing_is_sent_once_the_plan_is_cancelled(self, host):
+        """The cancel came while waiting for the server to appear."""
+        client = host._action_clients["robot/lingua"] = ActionClient()
+        host._cancel_event.set()
+        assert not host._call_action("robot/lingua", "navigate", {})
+        assert client.goals == []
+
 
 class TestLinguaService:
     def test_sends_the_request_and_applies_state(self, host):
@@ -310,6 +339,13 @@ class TestLinguaService:
         host._service_clients["robot/say"] = ServiceClient(available=False)
         assert not host._call_service("robot/say", "say", {})
         assert "is not available" in host.get_logger().text("error")
+
+    def test_nothing_is_sent_once_the_plan_is_cancelled(self, host):
+        """A service call can't be cancelled, so it must not go out at all."""
+        client = host._service_clients["robot/say"] = ServiceClient()
+        host._cancel_event.set()
+        assert not host._call_service("robot/say", "say", {})
+        assert client.requests == []
 
 
 # --- Level 3 and demo mode ---------------------------------------------------

@@ -10,6 +10,7 @@ from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import Empty
 
+from ros2_lingua import node_runner
 from ros2_lingua.node_runner import run_node
 
 
@@ -104,6 +105,32 @@ def test_a_running_callback_is_stopped_not_finished():
 
     assert finished == []
     assert time.monotonic() - started < 3
+
+
+@pytest.mark.timeout(10)
+def test_stop_node_runs_while_the_node_still_works():
+    calls = []
+
+    def stop_node(node):
+        calls.append((rclpy.ok(), node.ticks))
+        return len(calls) == 5
+
+    run_node(lambda: _SignalsItself(signal.SIGINT), SingleThreadedExecutor, stop_node=stop_node)
+
+    assert len(calls) == 5
+    assert all(ok for ok, _ in calls)
+    assert _SignalsItself.destroyed
+
+
+@pytest.mark.timeout(10)
+def test_stop_node_gets_limited_time(monkeypatch):
+    monkeypatch.setattr(node_runner, "STOP_TIMEOUT_SEC", 0.2)
+    started = time.monotonic()
+    run_node(
+        lambda: _SignalsItself(signal.SIGINT), SingleThreadedExecutor, stop_node=lambda node: False
+    )
+    assert time.monotonic() - started < 3
+    assert _SignalsItself.destroyed
 
 
 @pytest.mark.timeout(10)

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import signal
 import threading
+import time
 from collections.abc import Callable
 
 import rclpy
@@ -24,14 +25,25 @@ from rclpy.signals import SignalHandlerOptions
 
 _SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
+# How long a node may take to stop its work after a signal. ros2 launch sends
+# SIGTERM 5 s after SIGINT, so stay well below that.
+STOP_TIMEOUT_SEC = 3.0
+
 
 def run_node(
     make_node: Callable[[], Node],
     make_executor: Callable[[], Executor],
     args: list[str] | None = None,
     poll_sec: float = 0.1,
+    stop_node: Callable[[Node], bool] | None = None,
 ) -> None:
-    """Create the node and executor, spin until a stop signal, then clean up."""
+    """
+    Create the node and executor, spin until a stop signal, then clean up.
+
+    stop_node(node), if given, runs after the signal while the node still
+    works, e.g. to cancel a goal. It must not block: it is called after every
+    spin until it returns True, or for at most STOP_TIMEOUT_SEC.
+    """
     stop = threading.Event()
     starting = True
 
@@ -54,6 +66,16 @@ def run_node(
         starting = False
         while not stop.is_set() and rclpy.ok():
             executor.spin_once(timeout_sec=poll_sec)
+        # A second signal changes nothing here: with ros2 launch, one Ctrl-C
+        # reaches the node twice (from the terminal and from launch)
+        if stop_node is not None:
+            deadline = time.monotonic() + STOP_TIMEOUT_SEC
+            while rclpy.ok() and not stop_node(node) and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=0.02)
+            # Let the last replies and status messages go out
+            deadline = time.monotonic() + 0.1
+            while rclpy.ok() and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=0.02)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:

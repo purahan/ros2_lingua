@@ -268,6 +268,7 @@ class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
         self._plans = PlanQueue()
         self._cancel_event = self._plans.cancel_event
         self._shutdown_event = self._plans.shutdown_event
+        self._open_goals = set()  # lingua/execute goals that have no result yet
         self._worker = threading.Thread(
             target=self._worker_loop, name="lingua_plan_worker", daemon=True
         )
@@ -359,11 +360,23 @@ class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
             f"fallback={recovery_planner.config.safe_fallback}"
         )
 
+    def stop_plans(self) -> bool:
+        """
+        Cancel the running plan, and its step on the robot, and accept no more.
+
+        Returns True once the plan has ended and the clients of lingua/execute
+        have their results. Doesn't block: call it until then while the node
+        spins, since the robot's answers arrive through the executor.
+        """
+        if not self._shutdown_event.is_set():
+            pending = self._plans.shutdown("Dispatcher shutting down")
+            if pending is not None:
+                pending.finish(False, "Dispatcher shutting down")
+        return not self._worker.is_alive() and not self._open_goals
+
     def destroy_node(self):
         """Stop the plan worker before tearing down the node."""
-        pending = self._plans.shutdown("Dispatcher shutting down")
-        if pending is not None:
-            pending.finish(False, "Dispatcher shutting down")
+        self.stop_plans()
         self._worker.join(timeout=CANCEL_TIMEOUT_SEC + 1.0)
         self._execute_server.destroy()
         super().destroy_node()
@@ -402,6 +415,9 @@ class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
 
     def _submit(self, job: PlanJob) -> None:
         """Queue a plan to run next, preempting the running plan."""
+        if self._shutdown_event.is_set():
+            job.finish(False, "Dispatcher shutting down")
+            return
         replaced, preempted = self._plans.submit(job)
         if preempted:
             self.get_logger().info("New plan received. Cancelling current running plan...")
@@ -424,6 +440,14 @@ class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
         return response
 
     async def _handle_execute_goal(self, goal_handle):
+        """lingua/execute: run the goal's plan, keeping track that it is open."""
+        self._open_goals.add(id(goal_handle))
+        try:
+            return await self._run_execute_goal(goal_handle)
+        finally:
+            self._open_goals.discard(id(goal_handle))
+
+    async def _run_execute_goal(self, goal_handle):
         """
         lingua/execute: run the goal's plan and return its outcome.
 
@@ -590,7 +614,13 @@ class DispatcherNode(PlanRunnerMixin, RobotCallsMixin, Node):
 
 
 def main(args=None):
-    run_node(DispatcherNode, lambda: MultiThreadedExecutor(), args=args)
+    run_node(
+        DispatcherNode,
+        lambda: MultiThreadedExecutor(),
+        args=args,
+        # Before the context closes: cancel the running step and wait for the robot to stop
+        stop_node=DispatcherNode.stop_plans,
+    )
 
 
 if __name__ == "__main__":

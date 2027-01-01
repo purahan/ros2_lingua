@@ -1228,6 +1228,7 @@ plan = <span class="tk-fn">GroundingEngine</span>(registry, <span class="tk-fn">
 │   │   ├── dispatch_config.py      # DispatchConfig: map capabilities to typed actions/services
 │   │   ├── remote_grounding.py     # Lets the dispatcher's recovery replan via lingua/replan
 │   │   ├── lingua_action_server.py # LinguaActionServer: serve LinguaAction from a node
+│   │   ├── node_runner.py          # run_node(): spin a node and shut it down cleanly on Ctrl-C
 │   │   └── capability_mixin.py     # LinguaMixin for self-registering Python nodes
 │   ├── launch/
 │   │   └── lingua.launch.py        # Grounding node + dispatcher

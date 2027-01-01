@@ -11,10 +11,11 @@ Run it alongside the other nodes:
     ros2 run ros2_lingua_mock robot_monitor
 """
 
-import rclpy
-from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import Bool, String
+
+from ros2_lingua.node_runner import run_node
 
 
 class RobotMonitor(Node):
@@ -87,18 +88,8 @@ class RobotMonitor(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = RobotMonitor()
-    executor = SingleThreadedExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except (KeyboardInterrupt, ExternalShutdownException):
-        print("\n[Monitor] Shutting down.")
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        rclpy.try_shutdown()  # SIGINT may already have shut the context down
+    run_node(RobotMonitor, SingleThreadedExecutor, args=args)
+    print("\n[Monitor] Shutting down.")
 
 
 if __name__ == "__main__":

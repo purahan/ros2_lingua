@@ -20,6 +20,7 @@ All notable changes to ros2_lingua. The format follows [Keep a Changelog](https:
 ### Fixed
 
 - `AnthropicBackend` works with the current `anthropic` package: version 1.0 of the SDK removed `temperature` from `messages.create()`, so every call failed. It is now passed only to SDK versions that accept it.
+- The grounding, dispatcher and mock nodes shut down cleanly on SIGINT and SIGTERM. rclpy's signal handling could free memory that its signal thread was still reading, so a node sometimes crashed on exit (seen on Lyrical), and a busy node could exit with a traceback. The nodes now handle the signals themselves, through `ros2_lingua.node_runner.run_node()`.
 
 ## [0.2.0] - 2026-12-07
 

@@ -16,13 +16,13 @@ In a real robot, this would wrap your TTS engine
 import json
 import time
 
-import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import String
 
 from ros2_lingua.capability_mixin import LinguaMixin
+from ros2_lingua.node_runner import run_node
 from ros2_lingua_core import Capability, CapabilityParameter
 from ros2_lingua_interfaces.srv import LinguaService
 
@@ -124,18 +124,7 @@ class MockSpeechNode(LinguaMixin, Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = MockSpeechNode()
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        executor.shutdown()
-        node.destroy_node()
-        rclpy.try_shutdown()  # SIGINT may already have shut the context down
+    run_node(MockSpeechNode, MultiThreadedExecutor, args=args)
 
 
 if __name__ == "__main__":

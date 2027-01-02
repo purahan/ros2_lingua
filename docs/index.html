@@ -1209,7 +1209,15 @@ plan = <span class="tk-fn">GroundingEngine</span>(registry, <span class="tk-fn">
 │   │   ├── errors.py               # ErrorCode and the LinguaError hierarchy
 │   │   └── eval/                   # Grounding evaluation: cases.yaml, runner, mock robot
 │   ├── tests/
-│   │   ├── test_core.py            # Unit tests, no ROS required
+│   │   ├── conftest.py             # Shared fixtures and helpers
+│   │   ├── test_schema.py          # Capability schema, tags and parameters
+│   │   ├── test_registry.py        # Registry, state tokens and backward chaining
+│   │   ├── test_grounding.py       # Grounding engine, plan cache and structured output
+│   │   ├── test_plan_schema.py     # Plan JSON schema tests
+│   │   ├── test_validator.py       # Parameter validation and constraints
+│   │   ├── test_recovery.py        # Recovery planner tests
+│   │   ├── test_backends.py        # Backend clients, retries and structured replies
+│   │   ├── test_errors.py          # Error model and exception messages
 │   │   └── test_eval.py            # Tests for the evaluation runner and cases
 │   ├── README.md                   # The package's page on PyPI
 │   ├── package.xml

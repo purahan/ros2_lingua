@@ -52,10 +52,10 @@ colcon build --symlink-install
 
 ```bash
 cd ros2_lingua_core
-python3 -m pytest tests/test_core.py -v
+python3 -m pytest tests/ -v
 ```
 
-All 41 tests run in ~0.2 s with no nodes, no DDS, and no LLM needed. These must pass before any PR is merged.
+Core tests are organised by module (for example `tests/test_schema.py` and `tests/test_grounding.py`), with shared fixtures in `tests/conftest.py`. The suite runs in a few seconds with no nodes, no DDS, and no LLM needed. These must pass before any PR is merged.
 
 ### Integration tests (ROS 2 + Ollama required)
 
@@ -130,7 +130,7 @@ colcon test  --packages-select ros2_lingua_cpp
 
 ## Before Submitting a PR
 
-- [ ] All 41 Python unit tests pass (`pytest tests/test_core.py -v`)
+- [ ] All Python unit tests pass (`cd ros2_lingua_core && pytest tests/ -v`)
 - [ ] All integration tests pass (if your change touches the ROS 2 layer)
 - [ ] `ruff check .` returns no errors
 - [ ] `ruff format --check .` returns no errors

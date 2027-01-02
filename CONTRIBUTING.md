@@ -59,7 +59,7 @@ Core tests are organised by module (for example `tests/test_schema.py` and `test
 
 ### Integration tests (ROS 2 + Ollama required)
 
-Make sure Ollama is running with a model pulled (`ollama pull llama3.1`), then:
+Make sure Ollama is running with a model pulled (`ollama pull granite4.1:8b`), then:
 
 ```bash
 cd ~/ros2_lingua_ws

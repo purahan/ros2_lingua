@@ -14,7 +14,7 @@ Pick the extra for your LLM: `ollama`, `openai`, `anthropic`, or `all`. Without 
 
 ## Example
 
-With [Ollama](https://ollama.com/) running and `ollama pull llama3.1` done:
+With [Ollama](https://ollama.com/) running and `ollama pull granite4.1:8b` done:
 
 ```python
 from ros2_lingua_core import (
@@ -51,7 +51,7 @@ registry.register(
     )
 )
 
-engine = GroundingEngine(registry, OllamaBackend(model="llama3.1"))
+engine = GroundingEngine(registry, OllamaBackend(model="granite4.1:8b"))
 plan = engine.ground("go to the table")
 
 if plan.feasible:

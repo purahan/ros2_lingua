@@ -175,7 +175,7 @@ rosdep install --from-paths src --ignore-src -y
 # Install an LLM backend (pick one or more)
 # Option A: Ollama (local, no API key, recommended)
 curl -fsSL https://ollama.com/install.sh | sh
-ollama pull llama3.1
+ollama pull granite4.1:8b
 
 # Option B: OpenAI
 pip install openai --break-system-packages
@@ -252,13 +252,13 @@ To use a specific LLM backend with the demo, put the API key in the environment 
 export LINGUA_LLM_API_KEY=sk-...
 ros2 launch ros2_lingua_mock demo.launch.py \
     llm_backend:=openai \
-    llm_model:=gpt-4o
+    llm_model:=gpt-6.2-sol
 
 # Anthropic
 export LINGUA_LLM_API_KEY=sk-ant-...
 ros2 launch ros2_lingua_mock demo.launch.py \
     llm_backend:=anthropic \
-    llm_model:=claude-sonnet-4-20250514
+    llm_model:=claude-sonnet-5-6
 ```
 
 ### Running only the grounding node (no mock stack)
@@ -267,13 +267,13 @@ ros2 launch ros2_lingua_mock demo.launch.py \
 # Ollama
 ros2 run ros2_lingua grounding_node --ros-args \
     -p llm_backend:=ollama \
-    -p llm_model:=llama3.1
+    -p llm_model:=granite4.1:8b
 
 # OpenAI
 export LINGUA_LLM_API_KEY=sk-...
 ros2 run ros2_lingua grounding_node --ros-args \
     -p llm_backend:=openai \
-    -p llm_model:=gpt-4o
+    -p llm_model:=gpt-6.2-sol
 
 # In a second terminal
 ros2 run ros2_lingua dispatcher_node
@@ -411,7 +411,7 @@ retry = RetryConfig(
 
 engine = GroundingEngine(
     registry=registry,
-    backend=OllamaBackend(model="llama3.1", retry=retry),
+    backend=OllamaBackend(model="granite4.1:8b", retry=retry),
     auto_chain=True,  # insert prerequisites automatically (default: True)
 )
 
@@ -890,20 +890,20 @@ from ros2_lingua_core import (
 )
 
 # Ollama: local, no API key
-backend = OllamaBackend(model="llama3.1")
+backend = OllamaBackend(model="granite4.1:8b")
 
 # OpenAI
-backend = OpenAIBackend(api_key="sk-...", model="gpt-4o")
+backend = OpenAIBackend(api_key="sk-...", model="gpt-6.2-sol")
 
 # Anthropic
-backend = AnthropicBackend(api_key="sk-ant-...", model="claude-sonnet-4-20250514")
+backend = AnthropicBackend(api_key="sk-ant-...", model="claude-sonnet-5-6")
 
 # Mock: for testing and CI/CD, no LLM call made
 backend = MockBackend()
 
 # Any backend can receive a RetryConfig
 retry = RetryConfig(max_retries=5, base_delay_sec=2.0, backoff_factor=2.0)
-backend = OllamaBackend(model="llama3.1", retry=retry)
+backend = OllamaBackend(model="granite4.1:8b", retry=retry)
 
 
 # Custom backend: implement one method
@@ -919,7 +919,7 @@ The OpenAI, Anthropic and Ollama backends ask the provider for a reply that foll
 | Backend | How the schema is sent |
 |---|---|
 | `OpenAIBackend` | Structured Outputs (`response_format` with `json_schema`; strict mode when every parameter has a JSON type) |
-| `AnthropicBackend` | A `submit_plan` tool the model is made to call, whose input schema is the plan |
+| `AnthropicBackend` | Structured outputs (`output_config.format`); plain JSON replies if a capability has a list or ROS message parameter |
 | `OllamaBackend` | The `format` argument (needs Ollama 0.5 or later) |
 
 The schema is a convenience, not a safety check. Every plan still goes through the same checks: registered capabilities, parameter types and limits, preconditions and, in the dispatcher, the registry check before anything moves.
@@ -1021,8 +1021,8 @@ The unit tests use `MockBackend`, so they check the code, not how well a model g
 cd ros2_lingua_core
 pip install -e ".[eval,ollama]"     # PyYAML, plus the backend's SDK
 
-python3 -m ros2_lingua_core.eval --backend ollama --model llama3.1
-LINGUA_LLM_API_KEY=sk-... python3 -m ros2_lingua_core.eval --backend openai --model gpt-4o --json results.json
+python3 -m ros2_lingua_core.eval --backend ollama --model granite4.1:8b
+LINGUA_LLM_API_KEY=sk-... python3 -m ros2_lingua_core.eval --backend openai --model gpt-6.2-sol --json results.json
 ```
 
 Run it from `ros2_lingua_core/` or anywhere outside the repository. At the repository root, Python finds the `ros2_lingua_core/` folder before an editable install and the import fails. A ROS workspace install (`source install/setup.bash`) works from anywhere.
@@ -1076,8 +1076,9 @@ One run per model, with structured output on. Results vary from run to run, so t
 | Date | Model | Backend | Passed | Exact plan | Rejection | Feasibility | Invalid replies | Mean latency |
 |---|---|---|---|---|---|---|---|---|
 | 2026-12-13 | llama3.1 8B (Q4_K_M) | Ollama 0.19.0 | 26/54 (48%) | 60% | 14% | 76% | 0% | 7.8 s |
+| 2027-01-02 | granite4.1 8B (Q4_K_M) | Ollama 0.19.0 | 43/54 (80%) | 88% | 57% | 81% | 0% | 14.8 s |
 
-llama3.1 8B always replies with a valid plan, but it rarely rejects an instruction: it sends the robot to the nearest known place for an unknown one ("go to the garage" goes to the door), and adds steps the current state already covers. Add a row when you run another model: the date, the exact model and version, and the summary.
+Both always reply with a valid plan. granite4.1 8B, the default, turned down every request that no capability can carry out, but none of the ones naming an unknown place or object: "go to the garage" sends the robot home. llama3.1 8B does that too, rejects less overall, and adds steps the current state already covers. The latencies don't compare: the granite4.1 run shared its GPU, and side by side on the `simple` cases the two took 12.6 s and 10.5 s. On a real robot, review plans before they run (`auto_execute:=false`). Add a row when you run another model: the date, the exact model and version, and the summary.
 
 ---
 
@@ -1249,7 +1250,7 @@ registry.register(
     )
 )
 
-plan = GroundingEngine(registry, OllamaBackend("llama3.1")).ground("go to the kitchen")
+plan = GroundingEngine(registry, OllamaBackend("granite4.1:8b")).ground("go to the kitchen")
 print(plan.to_json())
 ```
 

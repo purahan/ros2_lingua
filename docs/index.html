@@ -525,7 +525,7 @@ NAVIGATE = <span class="tk-fn">Capability</span>(
 <span class="tk-com"># Install an LLM backend (pick one or more)</span>
 <span class="tk-com"># Option A: Ollama (local, no API key, recommended)</span>
 <span class="tk-kw">curl</span> <span class="tk-flag">-fsSL</span> https://ollama.com/install.sh | sh
-<span class="tk-kw">ollama</span> pull llama3.1
+<span class="tk-kw">ollama</span> pull granite4.1:8b
 
 <span class="tk-com"># Option B: OpenAI</span>
 <span class="tk-kw">pip</span> install openai <span class="tk-flag">--break-system-packages</span>
@@ -569,24 +569,24 @@ NAVIGATE = <span class="tk-fn">Capability</span>(
 <span class="tk-kw">export</span> LINGUA_LLM_API_KEY=sk-...
 <span class="tk-kw">ros2</span> launch ros2_lingua_mock demo.launch.py \
     llm_backend:=openai \
-    llm_model:=gpt-4o
+    llm_model:=gpt-6.2-sol
 
 <span class="tk-com"># Anthropic</span>
 <span class="tk-kw">export</span> LINGUA_LLM_API_KEY=sk-ant-...
 <span class="tk-kw">ros2</span> launch ros2_lingua_mock demo.launch.py \
     llm_backend:=anthropic \
-    llm_model:=claude-sonnet-4-20250514</code></pre></div>
+    llm_model:=claude-sonnet-5-6</code></pre></div>
 <h3 id="running-only-the-grounding-node-no-mock-stack">Running only the grounding node (no mock stack)<a class="anchor" href="#running-only-the-grounding-node-no-mock-stack" aria-label="Link to this section">#</a></h3>
 <div class="code"><div class="code__bar"><span class="code__lang">Shell</span><button class="code__copy" type="button">Copy</button></div><pre tabindex="0"><code><span class="tk-com"># Ollama</span>
 <span class="tk-kw">ros2</span> run ros2_lingua grounding_node <span class="tk-flag">--ros-args</span> \
     <span class="tk-flag">-p</span> llm_backend:=ollama \
-    <span class="tk-flag">-p</span> llm_model:=llama3.1
+    <span class="tk-flag">-p</span> llm_model:=granite4.1:8b
 
 <span class="tk-com"># OpenAI</span>
 <span class="tk-kw">export</span> LINGUA_LLM_API_KEY=sk-...
 <span class="tk-kw">ros2</span> run ros2_lingua grounding_node <span class="tk-flag">--ros-args</span> \
     <span class="tk-flag">-p</span> llm_backend:=openai \
-    <span class="tk-flag">-p</span> llm_model:=gpt-4o
+    <span class="tk-flag">-p</span> llm_model:=gpt-6.2-sol
 
 <span class="tk-com"># In a second terminal</span>
 <span class="tk-kw">ros2</span> run ros2_lingua dispatcher_node</code></pre></div>
@@ -682,7 +682,7 @@ retry = <span class="tk-fn">RetryConfig</span>(
 
 engine = <span class="tk-fn">GroundingEngine</span>(
     registry=registry,
-    backend=<span class="tk-fn">OllamaBackend</span>(model=<span class="tk-str">"llama3.1"</span>, retry=retry),
+    backend=<span class="tk-fn">OllamaBackend</span>(model=<span class="tk-str">"granite4.1:8b"</span>, retry=retry),
     auto_chain=<span class="tk-kw">True</span>,  <span class="tk-com"># insert prerequisites automatically (default: True)</span>
 )
 
@@ -1010,20 +1010,20 @@ LOCATIONS = {<span class="tk-str">"table"</span>: (<span class="tk-num">1.5</spa
 )
 
 <span class="tk-com"># Ollama: local, no API key</span>
-backend = <span class="tk-fn">OllamaBackend</span>(model=<span class="tk-str">"llama3.1"</span>)
+backend = <span class="tk-fn">OllamaBackend</span>(model=<span class="tk-str">"granite4.1:8b"</span>)
 
 <span class="tk-com"># OpenAI</span>
-backend = <span class="tk-fn">OpenAIBackend</span>(api_key=<span class="tk-str">"sk-..."</span>, model=<span class="tk-str">"gpt-4o"</span>)
+backend = <span class="tk-fn">OpenAIBackend</span>(api_key=<span class="tk-str">"sk-..."</span>, model=<span class="tk-str">"gpt-6.2-sol"</span>)
 
 <span class="tk-com"># Anthropic</span>
-backend = <span class="tk-fn">AnthropicBackend</span>(api_key=<span class="tk-str">"sk-ant-..."</span>, model=<span class="tk-str">"claude-sonnet-4-20250514"</span>)
+backend = <span class="tk-fn">AnthropicBackend</span>(api_key=<span class="tk-str">"sk-ant-..."</span>, model=<span class="tk-str">"claude-sonnet-5-6"</span>)
 
 <span class="tk-com"># Mock: for testing and CI/CD, no LLM call made</span>
 backend = <span class="tk-fn">MockBackend</span>()
 
 <span class="tk-com"># Any backend can receive a RetryConfig</span>
 retry = <span class="tk-fn">RetryConfig</span>(max_retries=<span class="tk-num">5</span>, base_delay_sec=<span class="tk-num">2.0</span>, backoff_factor=<span class="tk-num">2.0</span>)
-backend = <span class="tk-fn">OllamaBackend</span>(model=<span class="tk-str">"llama3.1"</span>, retry=retry)
+backend = <span class="tk-fn">OllamaBackend</span>(model=<span class="tk-str">"granite4.1:8b"</span>, retry=retry)
 
 
 <span class="tk-com"># Custom backend: implement one method</span>
@@ -1032,7 +1032,7 @@ backend = <span class="tk-fn">OllamaBackend</span>(model=<span class="tk-str">"l
         <span class="tk-kw">return</span> <span class="tk-fn">my_llm_call</span>(messages)  <span class="tk-com"># return the response string</span></code></pre></div>
 <h3 id="structured-output">Structured output<a class="anchor" href="#structured-output" aria-label="Link to this section">#</a></h3>
 <p>The OpenAI, Anthropic and Ollama backends ask the provider for a reply that follows a JSON Schema of the plan, instead of asking for JSON in the prompt and hoping. The schema is built from the registry for every grounding call: each step must name one of the offered capabilities (the same ones the tag filter shows the LLM), with that capability's parameters, types, <code>minimum</code>/<code>maximum</code> and <code>enum</code>. That removes most <code>invalid_llm_response</code> failures, and the retries they cost.</p>
-<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th>Backend</th><th>How the schema is sent</th></tr></thead><tbody><tr><td><code>OpenAIBackend</code></td><td>Structured Outputs (<code>response_format</code> with <code>json_schema</code>; strict mode when every parameter has a JSON type)</td></tr><tr><td><code>AnthropicBackend</code></td><td>A <code>submit_plan</code> tool the model is made to call, whose input schema is the plan</td></tr><tr><td><code>OllamaBackend</code></td><td>The <code>format</code> argument (needs Ollama 0.5 or later)</td></tr></tbody></table></div>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th>Backend</th><th>How the schema is sent</th></tr></thead><tbody><tr><td><code>OpenAIBackend</code></td><td>Structured Outputs (<code>response_format</code> with <code>json_schema</code>; strict mode when every parameter has a JSON type)</td></tr><tr><td><code>AnthropicBackend</code></td><td>Structured outputs (<code>output_config.format</code>); plain JSON replies if a capability has a list or ROS message parameter</td></tr><tr><td><code>OllamaBackend</code></td><td>The <code>format</code> argument (needs Ollama 0.5 or later)</td></tr></tbody></table></div>
 <p>The schema is a convenience, not a safety check. Every plan still goes through the same checks: registered capabilities, parameter types and limits, preconditions and, in the dispatcher, the registry check before anything moves.</p>
 <p>If the provider rejects the schema (a model without structured output, an older Ollama server, a schema over the provider's size limits), the engine logs a warning and switches that backend to plain JSON replies. To turn it off yourself, pass <code>structured_output=False</code> to a backend or to <code>GroundingEngine</code>, or set the grounding node's <code>structured_output</code> parameter (launch argument <code>structured_output:=false</code>).</p>
 <p>A custom backend can opt in by adding one method. It receives a <code>PlanSchema</code> (<code>schema.schema</code> is the JSON Schema; <code>schema.strict</code> says whether it fits strict modes such as OpenAI's) and returns the plan as a dict, or as JSON text. Every parameter is present in the reply; <code>null</code> means "use the default". Raise <code>StructuredOutputError</code> if your provider rejects the schema, and the engine falls back to <code>complete()</code>.</p>
@@ -1084,8 +1084,8 @@ plan = engine.<span class="tk-fn">ground</span>(<span class="tk-str">"pick up th
 <div class="code"><div class="code__bar"><span class="code__lang">Shell</span><button class="code__copy" type="button">Copy</button></div><pre tabindex="0"><code><span class="tk-kw">cd</span> ros2_lingua_core
 <span class="tk-kw">pip</span> install <span class="tk-flag">-e</span> <span class="tk-str">".[eval,ollama]"</span>     <span class="tk-com"># PyYAML, plus the backend's SDK</span>
 
-<span class="tk-kw">python3</span> <span class="tk-flag">-m</span> ros2_lingua_core.eval <span class="tk-flag">--backend</span> ollama <span class="tk-flag">--model</span> llama3.1
-LINGUA_LLM_API_KEY=sk-... python3 <span class="tk-flag">-m</span> ros2_lingua_core.eval <span class="tk-flag">--backend</span> openai <span class="tk-flag">--model</span> gpt-4o <span class="tk-flag">--json</span> results.json</code></pre></div>
+<span class="tk-kw">python3</span> <span class="tk-flag">-m</span> ros2_lingua_core.eval <span class="tk-flag">--backend</span> ollama <span class="tk-flag">--model</span> granite4.1:8b
+LINGUA_LLM_API_KEY=sk-... python3 <span class="tk-flag">-m</span> ros2_lingua_core.eval <span class="tk-flag">--backend</span> openai <span class="tk-flag">--model</span> gpt-6.2-sol <span class="tk-flag">--json</span> results.json</code></pre></div>
 <p>Run it from <code>ros2_lingua_core/</code> or anywhere outside the repository. At the repository root, Python finds the <code>ros2_lingua_core/</code> folder before an editable install and the import fails. A ROS workspace install (<code>source install/setup.bash</code>) works from anywhere.</p>
 <p><code>--backend</code> is <code>openai</code>, <code>anthropic</code>, <code>ollama</code> or <code>mock</code>. The API key comes from <code>LINGUA_LLM_API_KEY</code>, or <code>OPENAI_API_KEY</code> / <code>ANTHROPIC_API_KEY</code>. <code>--case ID</code> and <code>--category NAME</code> run a subset (both repeatable), <code>--no-structured-output</code> asks for plain JSON replies, <code>--json PATH</code> saves every plan and the summary, and <code>--fail-under PERCENT</code> exits with status 1 below a pass rate. Real backends cost money and give different answers from run to run, so they are never run in CI.</p>
 <p>Each case is an instruction, the robot's state when it is given, and either the plan grounding should return after auto-chaining or "rejected". The cases (<a href="https://github.com/purahan/ros2_lingua/blob/main/ros2_lingua_core/ros2_lingua_core/eval/cases.yaml" rel="noopener"><code>cases.yaml</code></a>) use the mock robot's capabilities, copied into <a href="https://github.com/purahan/ros2_lingua/blob/main/ros2_lingua_core/ros2_lingua_core/eval/robot.py" rel="noopener"><code>robot.py</code></a> so no ROS is needed; a unit test fails if the copy and <code>ros2_lingua_mock</code> drift apart. They are grouped into categories:</p>
@@ -1110,8 +1110,8 @@ LINGUA_LLM_API_KEY=sk-... python3 <span class="tk-flag">-m</span> ros2_lingua_co
 <p>Then run <code>python3 -m ros2_lingua_core.eval --backend mock</code>. The mock backend replies with each case's expected plan (or with the case's <code>mock_reply</code>), so every case must pass: it checks that the expected plan gets through the engine, not a model. CI runs it on every pull request.</p>
 <h3 id="results">Results<a class="anchor" href="#results" aria-label="Link to this section">#</a></h3>
 <p>One run per model, with structured output on. Results vary from run to run, so treat small differences as noise.</p>
-<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th>Date</th><th>Model</th><th>Backend</th><th>Passed</th><th>Exact plan</th><th>Rejection</th><th>Feasibility</th><th>Invalid replies</th><th>Mean latency</th></tr></thead><tbody><tr><td>2026-12-13</td><td>llama3.1 8B (Q4_K_M)</td><td>Ollama 0.19.0</td><td>26/54 (48%)</td><td>60%</td><td>14%</td><td>76%</td><td>0%</td><td>7.8 s</td></tr></tbody></table></div>
-<p>llama3.1 8B always replies with a valid plan, but it rarely rejects an instruction: it sends the robot to the nearest known place for an unknown one ("go to the garage" goes to the door), and adds steps the current state already covers. Add a row when you run another model: the date, the exact model and version, and the summary.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th>Date</th><th>Model</th><th>Backend</th><th>Passed</th><th>Exact plan</th><th>Rejection</th><th>Feasibility</th><th>Invalid replies</th><th>Mean latency</th></tr></thead><tbody><tr><td>2026-12-13</td><td>llama3.1 8B (Q4_K_M)</td><td>Ollama 0.19.0</td><td>26/54 (48%)</td><td>60%</td><td>14%</td><td>76%</td><td>0%</td><td>7.8 s</td></tr><tr><td>2027-01-02</td><td>granite4.1 8B (Q4_K_M)</td><td>Ollama 0.19.0</td><td>43/54 (80%)</td><td>88%</td><td>57%</td><td>81%</td><td>0%</td><td>14.8 s</td></tr></tbody></table></div>
+<p>Both always reply with a valid plan. granite4.1 8B, the default, turned down every request that no capability can carry out, but none of the ones naming an unknown place or object: "go to the garage" sends the robot home. llama3.1 8B does that too, rejects less overall, and adds steps the current state already covers. The latencies don't compare: the granite4.1 run shared its GPU, and side by side on the <code>simple</code> cases the two took 12.6 s and 10.5 s. On a real robot, review plans before they run (<code>auto_execute:=false</code>). Add a row when you run another model: the date, the exact model and version, and the summary.</p>
 </section>
 <section class="doc" aria-labelledby="recovery-when-a-step-fails"><h2 id="recovery-when-a-step-fails">Recovery When a Step Fails<a class="anchor" href="#recovery-when-a-step-fails" aria-label="Link to this section">#</a></h2><p>By default a failed step ends the plan. Turn on recovery and the dispatcher tries, in order: <strong>retry</strong> the step, <strong>replan</strong> from the robot's current state, run a <strong>safe fallback</strong> capability, then give up.</p>
 <div class="code"><div class="code__bar"><span class="code__lang">Shell</span><button class="code__copy" type="button">Copy</button></div><pre tabindex="0"><code><span class="tk-kw">ros2</span> launch ros2_lingua lingua.launch.py recovery:=true safe_fallback:=return_to_home</code></pre></div>
@@ -1191,7 +1191,7 @@ registry.<span class="tk-fn">register</span>(
     )
 )
 
-plan = <span class="tk-fn">GroundingEngine</span>(registry, <span class="tk-fn">OllamaBackend</span>(<span class="tk-str">"llama3.1"</span>)).<span class="tk-fn">ground</span>(<span class="tk-str">"go to the kitchen"</span>)
+plan = <span class="tk-fn">GroundingEngine</span>(registry, <span class="tk-fn">OllamaBackend</span>(<span class="tk-str">"granite4.1:8b"</span>)).<span class="tk-fn">ground</span>(<span class="tk-str">"go to the kitchen"</span>)
 <span class="tk-fn">print</span>(plan.<span class="tk-fn">to_json</span>())</code></pre></div>
 </section>
 <section class="doc" aria-labelledby="package-structure"><h2 id="package-structure">Package Structure<a class="anchor" href="#package-structure" aria-label="Link to this section">#</a></h2><div class="code code--diagram"><div class="code__bar"><span class="code__lang"></span><button class="code__copy" type="button">Copy</button></div><pre tabindex="0"><code>ros2_lingua/

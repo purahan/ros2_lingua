@@ -8,7 +8,7 @@ Starts the complete ros2_lingua demo system with one command:
 Optional arguments:
     auto_execute : run plans as soon as they are grounded (default: True)
     llm_backend  : openai | anthropic | ollama (default: ollama)
-    llm_model    : model name (default: llama3.1)
+    llm_model    : model name (default: the backend's own default)
     recovery     : retry/replan/fall back when a step fails (default: False)
     safe_fallback: capability to run before giving up, e.g. return_to_home
 
@@ -24,7 +24,7 @@ Examples:
     ros2 launch ros2_lingua_mock demo.launch.py llm_backend:=openai
 
     # Smaller local model
-    ros2 launch ros2_lingua_mock demo.launch.py llm_model:=llama3.2
+    ros2 launch ros2_lingua_mock demo.launch.py llm_model:=granite4.1:3b
 """
 
 from launch import LaunchDescription
@@ -56,8 +56,8 @@ def generate_launch_description():
     )
     llm_model_arg = DeclareLaunchArgument(
         "llm_model",
-        default_value="llama3.1",
-        description="LLM model name",
+        default_value="",
+        description="LLM model name. Empty uses the backend's default.",
     )
     dashboard_port_arg = DeclareLaunchArgument(
         "dashboard_port",
@@ -107,7 +107,7 @@ def generate_launch_description():
         parameters=[
             {
                 "llm_backend": llm_backend,
-                "llm_model": llm_model,
+                "llm_model": ParameterValue(llm_model, value_type=str),
                 "auto_chain": True,
                 "auto_execute": LaunchConfiguration("auto_execute"),
             }

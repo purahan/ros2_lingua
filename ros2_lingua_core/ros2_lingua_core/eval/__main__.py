@@ -2,8 +2,8 @@
 python -m ros2_lingua_core.eval: run the grounding evaluation against a backend.
 
     python -m ros2_lingua_core.eval --backend mock
-    python -m ros2_lingua_core.eval --backend ollama --model llama3.1
-    LINGUA_LLM_API_KEY=sk-... python -m ros2_lingua_core.eval --backend openai --model gpt-4o \\
+    python -m ros2_lingua_core.eval --backend ollama --model granite4.1:8b
+    LINGUA_LLM_API_KEY=sk-... python -m ros2_lingua_core.eval --backend openai --model gpt-6.2-sol \\
         --json results.json
 
 No ROS needed. Real backends cost money and give different answers from run

@@ -4,7 +4,7 @@ ros2_lingua_core.eval
 A grounding evaluation set and runner: how well does a model turn the mock
 robot's instructions into the right plans?
 
-    python -m ros2_lingua_core.eval --backend ollama --model llama3.1
+    python -m ros2_lingua_core.eval --backend ollama --model granite4.1:8b
 
 From Python:
 

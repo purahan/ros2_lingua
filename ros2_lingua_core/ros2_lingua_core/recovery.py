@@ -20,7 +20,6 @@ Design:
 """
 
 import logging
-import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -44,8 +43,6 @@ class RecoveryConfig:
         safe_fallback:            Capability name to execute before aborting.
                                   e.g. "return_to_home". None disables fallback.
         safe_fallback_params:     Parameters for the fallback capability.
-        abort_on_fallback_failure: Deprecated and ignored: a plan always ends after
-                                  its fallback runs. Setting it to False warns.
         max_replans:              Max grounding attempts per plan execution.
 
     Example:
@@ -60,17 +57,7 @@ class RecoveryConfig:
     enable_replan: bool = True
     safe_fallback: str | None = None
     safe_fallback_params: dict[str, Any] = field(default_factory=dict)
-    abort_on_fallback_failure: bool = True
     max_replans: int = 1
-
-    def __post_init__(self) -> None:
-        if not self.abort_on_fallback_failure:
-            warnings.warn(
-                "RecoveryConfig.abort_on_fallback_failure is deprecated and ignored: a plan "
-                "always ends after its safe fallback runs. It will be removed.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
 
 
 # ------------------------------------------------------------------

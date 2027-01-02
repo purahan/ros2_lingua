@@ -177,9 +177,10 @@ class TestErrorModel:
         assert codes == ErrorCode.ALL
         assert len(codes) == 13
 
-    def test_dispatch_errors_are_deprecated(self):
+    def test_names_deprecated_in_0_2_0_are_gone(self):
         import ros2_lingua_core
         import ros2_lingua_core.errors as errors_module
+        from ros2_lingua_core import RecoveryConfig
 
         for name in (
             "DispatchError",
@@ -187,28 +188,9 @@ class TestErrorModel:
             "StepFailedError",
             "RecoveryExhaustedError",
         ):
-            for module in (ros2_lingua_core, errors_module):
-                with pytest.warns(DeprecationWarning, match=f"{name} is deprecated"):
-                    cls = getattr(module, name)
-                assert cls.__name__ == name
-                assert issubclass(cls, ros2_lingua_core.LinguaError)
-            assert name not in ros2_lingua_core.__all__
-
-    def test_unknown_attribute_still_raises(self):
-        import ros2_lingua_core
-
-        with pytest.raises(AttributeError):
-            ros2_lingua_core.NoSuchError  # noqa: B018
-
-    def test_abort_on_fallback_failure_is_deprecated(self):
-        import warnings
-
-        from ros2_lingua_core import RecoveryConfig
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            RecoveryConfig()  # the default doesn't warn
-        with pytest.warns(DeprecationWarning, match="abort_on_fallback_failure"):
+            assert not hasattr(ros2_lingua_core, name)
+            assert not hasattr(errors_module, name)
+        with pytest.raises(TypeError, match="abort_on_fallback_failure"):
             RecoveryConfig(abort_on_fallback_failure=False)
 
 
@@ -232,14 +214,6 @@ class TestErrorClasses:
         assert issubclass(GroundingError, LinguaError)
         assert issubclass(UnsatisfiablePreconditionError, PlanningError)
         assert issubclass(PlanningError, LinguaError)
-
-    def test_step_timeout_error_message(self):
-        with pytest.warns(DeprecationWarning, match="StepTimeoutError is deprecated"):
-            from ros2_lingua_core import StepTimeoutError
-
-        e = StepTimeoutError("navigate_to_location", 10.0)
-        assert "navigate_to_location" in str(e)
-        assert "10.0" in str(e)
 
     def test_hallucination_error_message(self):
         from ros2_lingua_core import HallucinationError

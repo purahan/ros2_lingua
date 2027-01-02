@@ -192,13 +192,13 @@ colcon finds all five packages inside the cloned repository, so there's nothing 
 
 ### Only the core, without ROS
 
-`ros2_lingua_core` is plain Python, so you can use it on its own in a simulator, a notebook or with other middleware. Releases after 0.2.0 are on PyPI:
+`ros2_lingua_core` is plain Python, so you can use it on its own in a simulator, a notebook or with other middleware. It's on PyPI:
 
 ```bash
 pip install "ros2-lingua-core[ollama]"   # or [openai], [anthropic], [all]
 ```
 
-0.2.0 isn't on PyPI. For the latest `main`, install from GitHub:
+For the latest `main`, install from GitHub:
 
 ```bash
 pip install "ros2-lingua-core[ollama] @ git+https://github.com/purahan/ros2_lingua.git#subdirectory=ros2_lingua_core"
@@ -1009,7 +1009,7 @@ except LinguaError as e:
 
 `CapabilityRegistry.resolve_chain()` raises `UnsatisfiablePreconditionError` and `CircularDependencyError` directly. They subclass `ValueError` and `RecursionError`, which it raised before, so existing `except` clauses keep working.
 
-Execution failures aren't exceptions: the dispatcher reports them on `/lingua/execution_status` and in the `/lingua/execute` result. `DispatchError`, `StepTimeoutError`, `StepFailedError` and `RecoveryExhaustedError` were never raised, are deprecated (importing them warns), and will be removed.
+Execution failures aren't exceptions: the dispatcher reports them on `/lingua/execution_status` and in the `/lingua/execute` result.
 
 ---
 
@@ -1378,7 +1378,7 @@ If you use `ros2_lingua` in your research or build on it, please cite:
   author    = {Gupta, Purahan},
   title     = {ros2\_lingua: A Structured LLM Grounding Engine for ROS 2 Robots},
   year      = {2026},
-  version   = {0.2.0},
+  version   = {0.3.0},
   publisher = {GitHub},
   journal   = {GitHub repository},
   url       = {https://github.com/purahan/ros2_lingua},

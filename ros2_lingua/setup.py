@@ -7,7 +7,7 @@ package_name = "ros2_lingua"
 
 setup(
     name=package_name,
-    version="0.2.0",
+    version="0.3.0",
     packages=[package_name, package_name + ".dispatcher"],
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/ros2_lingua"]),

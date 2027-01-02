@@ -538,9 +538,9 @@ NAVIGATE = <span class="tk-fn">Capability</span>(
 <span class="tk-kw">source</span> install/setup.bash</code></pre></div>
 <p>colcon finds all five packages inside the cloned repository, so there's nothing to copy.</p>
 <h3 id="only-the-core-without-ros">Only the core, without ROS<a class="anchor" href="#only-the-core-without-ros" aria-label="Link to this section">#</a></h3>
-<p><code>ros2_lingua_core</code> is plain Python, so you can use it on its own in a simulator, a notebook or with other middleware. Releases after 0.2.0 are on PyPI:</p>
+<p><code>ros2_lingua_core</code> is plain Python, so you can use it on its own in a simulator, a notebook or with other middleware. It's on PyPI:</p>
 <div class="code"><div class="code__bar"><span class="code__lang">Shell</span><button class="code__copy" type="button">Copy</button></div><pre tabindex="0"><code><span class="tk-kw">pip</span> install <span class="tk-str">"ros2-lingua-core[ollama]"</span>   <span class="tk-com"># or [openai], [anthropic], [all]</span></code></pre></div>
-<p>0.2.0 isn't on PyPI. For the latest <code>main</code>, install from GitHub:</p>
+<p>For the latest <code>main</code>, install from GitHub:</p>
 <div class="code"><div class="code__bar"><span class="code__lang">Shell</span><button class="code__copy" type="button">Copy</button></div><pre tabindex="0"><code><span class="tk-kw">pip</span> install <span class="tk-str">"ros2-lingua-core[ollama] @ git+https://github.com/purahan/ros2_lingua.git#subdirectory=ros2_lingua_core"</span></code></pre></div>
 <p>In a ROS workspace, use the colcon build above instead: it includes the core.</p>
 </section>
@@ -1078,7 +1078,7 @@ plan = engine.<span class="tk-fn">ground</span>(<span class="tk-str">"pick up th
 <span class="tk-kw">except</span> LinguaError <span class="tk-kw">as</span> e:
     <span class="tk-fn">print</span>(<span class="tk-str">f"Not feasible ({e.error_code}): {e}"</span>)</code></pre></div>
 <p><code>CapabilityRegistry.resolve_chain()</code> raises <code>UnsatisfiablePreconditionError</code> and <code>CircularDependencyError</code> directly. They subclass <code>ValueError</code> and <code>RecursionError</code>, which it raised before, so existing <code>except</code> clauses keep working.</p>
-<p>Execution failures aren't exceptions: the dispatcher reports them on <code>/lingua/execution_status</code> and in the <code>/lingua/execute</code> result. <code>DispatchError</code>, <code>StepTimeoutError</code>, <code>StepFailedError</code> and <code>RecoveryExhaustedError</code> were never raised, are deprecated (importing them warns), and will be removed.</p>
+<p>Execution failures aren't exceptions: the dispatcher reports them on <code>/lingua/execution_status</code> and in the <code>/lingua/execute</code> result.</p>
 </section>
 <section class="doc" aria-labelledby="evaluating-grounding"><h2 id="evaluating-grounding">Evaluating Grounding<a class="anchor" href="#evaluating-grounding" aria-label="Link to this section">#</a></h2><p>The unit tests use <code>MockBackend</code>, so they check the code, not how well a model grounds instructions. <code>ros2_lingua_core.eval</code> does that: it runs a set of instructions for the mock robot through <code>GroundingEngine</code> with a real backend and scores the plans. Use it to see whether a model works with ros2_lingua, or whether a prompt or schema change made grounding better or worse. It needs no ROS and no robot.</p>
 <div class="code"><div class="code__bar"><span class="code__lang">Shell</span><button class="code__copy" type="button">Copy</button></div><pre tabindex="0"><code><span class="tk-kw">cd</span> ros2_lingua_core
@@ -1306,7 +1306,7 @@ plan = <span class="tk-fn">GroundingEngine</span>(registry, <span class="tk-fn">
 <span class="tk-fn">  author</span>    = <span class="tk-str">{Gupta, Purahan}</span>,
 <span class="tk-fn">  title</span>     = <span class="tk-str">{ros2\_lingua: A Structured LLM Grounding Engine for ROS 2 Robots}</span>,
 <span class="tk-fn">  year</span>      = <span class="tk-str">{2026}</span>,
-<span class="tk-fn">  version</span>   = <span class="tk-str">{0.2.0}</span>,
+<span class="tk-fn">  version</span>   = <span class="tk-str">{0.3.0}</span>,
 <span class="tk-fn">  publisher</span> = <span class="tk-str">{GitHub}</span>,
 <span class="tk-fn">  journal</span>   = <span class="tk-str">{GitHub repository}</span>,
 <span class="tk-fn">  url</span>       = <span class="tk-str">{https://github.com/purahan/ros2_lingua}</span>,

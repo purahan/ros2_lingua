@@ -4,8 +4,6 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import pytest
-
 from ros2_lingua_core import (
     Capability,
     CapabilityParameter,
@@ -93,7 +91,6 @@ class TestRecoveryPlanner:
         assert config.enable_replan is True
         assert config.safe_fallback is None
         assert config.safe_fallback_params == {}
-        assert config.abort_on_fallback_failure is True
         assert config.max_replans == 1
 
     def test_recovery_config_no_replan(self):
@@ -373,19 +370,6 @@ class TestRecoveryPlanner:
         assert decision.strategy == "abort"
         assert "exhausted" in decision.reason.lower()
         assert "some error" in decision.reason
-
-    # ── RecoveryExhaustedError ────────────────────────────────
-
-    def test_recovery_exhausted_error(self):
-        with pytest.warns(DeprecationWarning, match="RecoveryExhaustedError is deprecated"):
-            from ros2_lingua_core import RecoveryExhaustedError
-
-        e = RecoveryExhaustedError("pick_up_object", ["retry", "replan"])
-        assert "pick_up_object" in str(e)
-        assert "retry" in str(e)
-        assert "replan" in str(e)
-        assert e.capability_name == "pick_up_object"
-        assert e.strategies_tried == ["retry", "replan"]
 
     # ── Reset ─────────────────────────────────────────────────
 

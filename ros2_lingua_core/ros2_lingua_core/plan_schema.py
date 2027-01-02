@@ -3,7 +3,7 @@ ros2_lingua_core.plan_schema
 -----------------------------
 Builds a JSON Schema for the plan the LLM must return, from the capabilities
 offered to it. Backends that support structured output (OpenAI Structured
-Outputs, Anthropic tool use, Ollama's `format`) pass it to the provider, so
+Outputs, Anthropic structured outputs, Ollama's `format`) pass it to the provider, so
 the reply is a plan-shaped object instead of free text.
 
 The schema is a convenience, not a safety check: GroundingEngine and the

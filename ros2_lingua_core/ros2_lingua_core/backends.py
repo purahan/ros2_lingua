@@ -20,7 +20,6 @@ Outputs, Anthropic tool use, Ollama's `format`). Pass structured_output=False
 to a backend to use plain JSON replies instead.
 """
 
-import inspect
 import json
 import logging
 import time
@@ -163,14 +162,14 @@ class OpenAIBackend:
     Requires: pip install openai
 
     Usage:
-        backend = OpenAIBackend(api_key="sk-...", model="gpt-4o")
+        backend = OpenAIBackend(api_key="sk-...", model="gpt-6.2-sol")
         backend = OpenAIBackend(api_key="sk-...", retry=RetryConfig.aggressive())
     """
 
     def __init__(
         self,
         api_key: str,
-        model: str = "gpt-4o",
+        model: str = "gpt-6.2-sol",
         timeout_sec: float = 30.0,
         retry: RetryConfig = None,
         structured_output: bool = True,
@@ -193,7 +192,6 @@ class OpenAIBackend:
                 response = self._client.chat.completions.create(
                     model=self._model,
                     messages=messages,  # type: ignore
-                    temperature=0.0,
                 )
                 return response.choices[0].message.content or ""
             except Exception as e:
@@ -209,7 +207,6 @@ class OpenAIBackend:
                 response = self._client.chat.completions.create(
                     model=self._model,
                     messages=messages,  # type: ignore
-                    temperature=0.0,
                     response_format={  # type: ignore
                         "type": "json_schema",
                         "json_schema": {
@@ -242,6 +239,37 @@ class OpenAIBackend:
 # ------------------------------------------------------------------
 
 
+def _without_limits(schema: Any) -> Any:
+    """
+    A copy of a plan schema without what Anthropic's structured outputs reject.
+
+    minimum and maximum move to the description, and a nullable enum becomes an
+    anyOf. The parameter validator still checks the limits on every plan.
+    """
+    if isinstance(schema, list):
+        return [_without_limits(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    if not isinstance(schema.get("type"), (str, list)):
+        return {key: _without_limits(value) for key, value in schema.items()}
+
+    result = {
+        key: _without_limits(value)
+        for key, value in schema.items()
+        if key not in ("minimum", "maximum")
+    }
+    limits = [f"{key}: {schema[key]}" for key in ("minimum", "maximum") if key in schema]
+    if limits:
+        description = schema.get("description", "")
+        result["description"] = f"{description} ({', '.join(limits)})".strip()
+    if "enum" in schema and isinstance(schema["type"], list):
+        value_type = next(t for t in schema["type"] if t != "null")
+        values = [value for value in schema["enum"] if value is not None]
+        del result["type"], result["enum"]
+        result["anyOf"] = [{"type": value_type, "enum": values}, {"type": "null"}]
+    return result
+
+
 class AnthropicBackend:
     """
     LLM backend using Anthropic's Claude API.
@@ -249,14 +277,14 @@ class AnthropicBackend:
     Requires: pip install anthropic
 
     Usage:
-        backend = AnthropicBackend(api_key="sk-ant-...", model="claude-sonnet-4-20250514")
+        backend = AnthropicBackend(api_key="sk-ant-...", model="claude-sonnet-5-6")
     """
 
     def __init__(
         self,
         api_key: str,
-        model: str = "claude-sonnet-4-20250514",
-        max_tokens: int = 1024,
+        model: str = "claude-sonnet-5-6",
+        max_tokens: int = 16000,  # includes the thinking of models that think
         timeout_sec: float = 30.0,
         retry: RetryConfig = None,
         structured_output: bool = True,
@@ -275,18 +303,6 @@ class AnthropicBackend:
         self._timeout_sec = timeout_sec
         self._retry = retry or RetryConfig()
         self.structured_output = structured_output
-        # The anthropic SDK dropped `temperature` from messages.create() in 1.0;
-        # pass it only to SDKs that still accept it.
-        self._sampling = {"temperature": 0.0} if self._accepts_temperature() else {}
-
-    def _accepts_temperature(self) -> bool:
-        try:
-            parameters = inspect.signature(self._client.messages.create).parameters
-        except (TypeError, ValueError):
-            return False
-        return "temperature" in parameters or any(
-            p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()
-        )
 
     @staticmethod
     def _split_system(messages: list[dict[str, str]]) -> tuple[str, list[dict[str, str]]]:
@@ -309,21 +325,26 @@ class AnthropicBackend:
                     max_tokens=self._max_tokens,
                     system=system_content,
                     messages=chat_messages,  # type: ignore
-                    **self._sampling,
                 )
-                return response.content[0].text
+                return self._text(response)
             except Exception as e:
                 raise _classify_sdk_error(e, self._anthropic, "Anthropic", self._model) from e
 
         return _with_retry(_call, self._retry, "Anthropic")
 
+    @staticmethod
+    def _text(response: Any) -> str:
+        """The reply's text. Models that think put thinking blocks before it."""
+        return "".join(b.text for b in response.content if getattr(b, "type", None) == "text")
+
     def complete_structured(self, messages: list[dict[str, str]], schema: PlanSchema) -> Any:
-        """Ask for the plan as the input of a forced tool call, which follows the schema."""
-        tool = {
-            "name": "submit_plan",
-            "description": "Submit the execution plan for the instruction.",
-            "input_schema": schema.schema,
-        }
+        """Ask for a reply that follows the plan schema (Anthropic structured outputs)."""
+        if not schema.strict:
+            raise StructuredOutputError(
+                "Anthropic structured outputs need a fixed JSON type for every parameter, and a "
+                "capability has a list or ROS message parameter"
+            )
+        output_format = {"type": "json_schema", "schema": _without_limits(schema.schema)}
 
         def _call():
             system_content, chat_messages = self._split_system(messages)
@@ -333,10 +354,14 @@ class AnthropicBackend:
                     max_tokens=self._max_tokens,
                     system=system_content,
                     messages=chat_messages,  # type: ignore
-                    tools=[tool],  # type: ignore
-                    tool_choice={"type": "tool", "name": "submit_plan"},
-                    **self._sampling,
+                    output_config={"format": output_format},  # type: ignore
                 )
+            except TypeError as e:
+                raise StructuredOutputError(
+                    f"The installed anthropic package has no structured outputs "
+                    f"(upgrade it with: pip install -U anthropic): {e}",
+                    original=e,
+                ) from e
             except Exception as e:
                 if _matches_sdk_error(e, self._anthropic, "BadRequestError"):
                     raise StructuredOutputError(
@@ -344,11 +369,10 @@ class AnthropicBackend:
                         original=e,
                     ) from e
                 raise _classify_sdk_error(e, self._anthropic, "Anthropic", self._model) from e
-            for block in response.content:
-                if getattr(block, "type", None) == "tool_use":
-                    return dict(block.input)
-            # No tool call: hand back any text, which the engine parses (or retries).
-            return "".join(getattr(block, "text", "") for block in response.content)
+            if getattr(response, "stop_reason", None) == "refusal":
+                return {"feasible": False, "reason": "The model refused", "steps": []}
+            # A reply cut short is not valid JSON, so the engine asks again
+            return self._text(response)
 
         return _with_retry(_call, self._retry, "Anthropic")
 
@@ -366,12 +390,12 @@ class OllamaBackend:
     Requires: pip install ollama + Ollama running locally
 
     Usage:
-        backend = OllamaBackend(model="llama3.1")
+        backend = OllamaBackend(model="granite4.1:8b")
     """
 
     def __init__(
         self,
-        model: str = "llama3.1",
+        model: str = "granite4.1:8b",
         host: str = "http://localhost:11434",
         timeout_sec: float = 60.0,
         retry: RetryConfig = None,

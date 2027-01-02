@@ -270,6 +270,7 @@ class TestStructuredBackends:
 
         assert plan.feasible
         assert ["response_format" in r for r in requests] == [True, False]
+        assert not any("temperature" in r for r in requests)  # current models reject it
 
     def test_openai_backend_option_turns_structured_output_off(self, monkeypatch):
         from ros2_lingua_core import OpenAIBackend, RetryConfig
@@ -287,29 +288,75 @@ class TestStructuredBackends:
         assert GroundingEngine(_structured_registry(), backend).ground("say hi").feasible
         assert "response_format" not in requests[0]
 
-    def test_anthropic_forces_the_plan_tool(self, monkeypatch):
-        from ros2_lingua_core import AnthropicBackend, RetryConfig
-
-        plan_input = json.loads(_plan_json(("say", {"message": "hi"})))
+    @staticmethod
+    def _fake_anthropic(monkeypatch, *content, stop_reason="end_turn"):
         client = Mock()
         client.messages.create.return_value = SimpleNamespace(
-            content=[
-                SimpleNamespace(type="text", text="Planning."),
-                SimpleNamespace(type="tool_use", input=plan_input),
-            ]
+            content=list(content), stop_reason=stop_reason
         )
         sdk = SimpleNamespace(Anthropic=Mock(return_value=client))
         monkeypatch.setitem(sys.modules, "anthropic", sdk)
+        return client.messages.create
 
+    def test_anthropic_sends_schema_as_output_format(self, monkeypatch):
+        from ros2_lingua_core import AnthropicBackend, RetryConfig
+
+        create = self._fake_anthropic(
+            monkeypatch,
+            SimpleNamespace(type="thinking", thinking=""),
+            SimpleNamespace(type="text", text=_plan_json(("say", {"message": "hi"}))),
+        )
         backend = AnthropicBackend(api_key="test", retry=RetryConfig.no_retry())
         plan = GroundingEngine(_structured_registry(), backend).ground("say hi")
 
         assert plan.feasible
-        kwargs = client.messages.create.call_args.kwargs
-        assert kwargs["tool_choice"] == {"type": "tool", "name": "submit_plan"}
-        assert kwargs["tools"][0]["name"] == "submit_plan"
-        assert kwargs["tools"][0]["input_schema"]["required"] == ["feasible", "reason", "steps"]
+        kwargs = create.call_args.kwargs
+        assert kwargs["output_config"]["format"]["type"] == "json_schema"
+        schema = kwargs["output_config"]["format"]["schema"]
+        assert schema["required"] == ["feasible", "reason", "steps"]
         assert "use null" in kwargs["system"]
+        # Current models reject these
+        assert not {"temperature", "tool_choice"} & set(kwargs)
+
+    def test_anthropic_schema_has_no_unsupported_keywords(self):
+        from ros2_lingua_core.backends import _without_limits
+
+        schema = {
+            "type": "object",
+            "properties": {
+                # Parameters may be called like a keyword
+                "type": {"type": "string"},
+                "minimum": {"type": "integer", "minimum": 1},
+                "speed": {"type": ["number", "null"], "description": "Speed", "maximum": 2.5},
+                "gait": {"type": ["string", "null"], "enum": ["walk", "trot", None]},
+            },
+        }
+        original = json.dumps(schema)
+        assert _without_limits(schema)["properties"] == {
+            "type": {"type": "string"},
+            "minimum": {"type": "integer", "description": "(minimum: 1)"},
+            "speed": {"type": ["number", "null"], "description": "Speed (maximum: 2.5)"},
+            "gait": {"anyOf": [{"type": "string", "enum": ["walk", "trot"]}, {"type": "null"}]},
+        }
+        assert json.dumps(schema) == original
+
+    def test_anthropic_open_parameter_falls_back_to_plain_json(self, monkeypatch):
+        from ros2_lingua_core import AnthropicBackend, PlanSchema, StructuredOutputError
+
+        create = self._fake_anthropic(monkeypatch)
+        with pytest.raises(StructuredOutputError, match="list or ROS message"):
+            AnthropicBackend(api_key="test").complete_structured([], PlanSchema({}, strict=False))
+        create.assert_not_called()
+
+    def test_anthropic_refusal_is_infeasible(self, monkeypatch):
+        from ros2_lingua_core import AnthropicBackend, RetryConfig
+
+        create = self._fake_anthropic(monkeypatch, stop_reason="refusal")
+        backend = AnthropicBackend(api_key="test", retry=RetryConfig.no_retry())
+        plan = GroundingEngine(_structured_registry(), backend).ground("say hi")
+        assert not plan.feasible
+        assert "refused" in plan.reason
+        assert create.call_count == 1
 
     def test_anthropic_bad_request_is_a_structured_output_error(self, monkeypatch):
         from types import ModuleType
@@ -383,25 +430,20 @@ class TestStructuredBackends:
         with pytest.raises(LLMModelNotFoundError):
             backend.complete_structured(messages, schema)
 
-    def test_anthropic_sdk_without_temperature(self, monkeypatch):
-        """anthropic>=1.0 dropped `temperature` from messages.create(); don't pass it."""
+    def test_old_anthropic_sdk_falls_back_to_plain_json(self, monkeypatch):
+        """Older SDKs have no output_config argument."""
         from ros2_lingua_core import AnthropicBackend, RetryConfig
 
-        requests = []
-
-        def create(*, model, max_tokens, messages, system=None, tools=None, tool_choice=None):
-            requests.append({"tools": tools})
-            return SimpleNamespace(content=[SimpleNamespace(type="text", text="ok")])
+        def create(*, model, max_tokens, messages, system=None):
+            text = _plan_json(("say", {"message": "hi"}))
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)])
 
         client = SimpleNamespace(messages=SimpleNamespace(create=create))
         sdk = SimpleNamespace(Anthropic=Mock(return_value=client))
         monkeypatch.setitem(sys.modules, "anthropic", sdk)
 
         backend = AnthropicBackend(api_key="test", retry=RetryConfig.no_retry())
-        assert backend.complete([{"role": "user", "content": "hi"}]) == "ok"
-        schema = _structured_registry().to_plan_schema()
-        assert backend.complete_structured([{"role": "user", "content": "hi"}], schema) == "ok"
-        assert len(requests) == 2
+        assert GroundingEngine(_structured_registry(), backend).ground("say hi").feasible
 
 
 class TestBackendRobustness:
@@ -671,11 +713,16 @@ class TestBackendRobustness:
             model="test-model", messages=messages, options={"temperature": 0.0}
         )
 
-    def test_anthropic_passes_timeout_and_temperature(self, monkeypatch):
+    def test_anthropic_passes_timeout(self, monkeypatch):
         from ros2_lingua_core import AnthropicBackend, RetryConfig
 
         client = Mock()
-        client.messages.create.return_value = SimpleNamespace(content=[SimpleNamespace(text="ok")])
+        client.messages.create.return_value = SimpleNamespace(
+            content=[
+                SimpleNamespace(type="thinking", thinking=""),
+                SimpleNamespace(type="text", text="ok"),
+            ]
+        )
         sdk = SimpleNamespace(Anthropic=Mock(return_value=client))
         monkeypatch.setitem(sys.modules, "anthropic", sdk)
 
@@ -687,10 +734,9 @@ class TestBackendRobustness:
         sdk.Anthropic.assert_called_once_with(api_key="test", timeout=9.0, max_retries=0)
         client.messages.create.assert_called_once_with(
             model="test-model",
-            max_tokens=1024,
+            max_tokens=16000,
             system="be brief",
             messages=messages,
-            temperature=0.0,
         )
 
     def test_ollama_response_errors_use_typed_status_codes(self, monkeypatch):

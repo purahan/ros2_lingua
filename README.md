@@ -1009,7 +1009,7 @@ except LinguaError as e:
 
 `CapabilityRegistry.resolve_chain()` raises `UnsatisfiablePreconditionError` and `CircularDependencyError` directly. They subclass `ValueError` and `RecursionError`, which it raised before, so existing `except` clauses keep working.
 
-Execution failures aren't exceptions: the dispatcher reports them on `/lingua/execution_status` and in the `/lingua/execute` result. `DispatchError`, `StepTimeoutError`, `StepFailedError` and `RecoveryExhaustedError` were never raised, are deprecated (importing them warns), and will be removed.
+Execution failures aren't exceptions: the dispatcher reports them on `/lingua/execution_status` and in the `/lingua/execute` result.
 
 ---
 

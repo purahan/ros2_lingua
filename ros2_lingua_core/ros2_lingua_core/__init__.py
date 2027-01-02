@@ -1,4 +1,3 @@
-from . import errors as _errors
 from .backends import AnthropicBackend, MockBackend, OllamaBackend, OpenAIBackend, RetryConfig
 from .errors import (
     CircularDependencyError,
@@ -64,18 +63,3 @@ __all__ = [
     "UnsatisfiablePreconditionError",
     "CircularDependencyError",
 ]
-
-
-def __getattr__(name):
-    """The deprecated dispatch errors still import, with a DeprecationWarning."""
-    if name in _errors._DEPRECATED:
-        import warnings
-
-        warnings.warn(
-            f"ros2_lingua_core.{name} is deprecated and will be removed: nothing raises it. "
-            "The dispatcher reports failures through ExecutionStatus.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return _errors._DEPRECATED[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

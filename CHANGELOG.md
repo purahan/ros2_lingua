@@ -4,6 +4,10 @@ All notable changes to ros2_lingua. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Upgrading from 0.2.0
+
+- **The names deprecated in 0.2.0 are gone.** Importing `DispatchError`, `StepTimeoutError`, `StepFailedError` or `RecoveryExhaustedError` is now an `ImportError`, and `RecoveryConfig(abort_on_fallback_failure=...)` a `TypeError`. Nothing ever raised the errors or read the option, so delete them from your code ([#93](https://github.com/purahan/ros2_lingua/issues/93)).
+
 ### Added
 
 - Structured output: the OpenAI, Anthropic and Ollama backends ask the provider for a reply that follows a JSON Schema of the plan, built from the registry (OpenAI Structured Outputs, Anthropic structured outputs, Ollama's `format`). If the provider rejects the schema, grounding falls back to plain JSON replies. Turn it off with `structured_output=False` on a backend or `GroundingEngine`, or the grounding node's `structured_output` parameter. Custom backends can opt in with `complete_structured()`. Adds `CapabilityRegistry.to_plan_schema()`, `offered_capabilities()`, `PlanSchema`, `build_plan_schema()` and `StructuredOutputError` ([#95](https://github.com/purahan/ros2_lingua/issues/95)).

@@ -10,9 +10,7 @@ Error model:
   specific exception below, carrying .plan and .error_code.
 - CapabilityRegistry.resolve_chain() raises the planning errors. They also
   subclass ValueError / RecursionError, which it raised before.
-- The dispatcher reports failures over ROS (ExecutionStatus), so nothing
-  raises the old dispatch errors: DispatchError, StepTimeoutError,
-  StepFailedError and RecoveryExhaustedError are deprecated.
+- The dispatcher reports failures over ROS (ExecutionStatus), not as exceptions.
 
 Hierarchy:
     LinguaError                     (base)
@@ -31,7 +29,6 @@ Hierarchy:
         └── CircularDependencyError         (also a RecursionError)
 """
 
-import warnings
 from typing import Any
 
 
@@ -214,66 +211,3 @@ class CircularDependencyError(PlanningError, RecursionError):
     """
 
     pass
-
-
-# --- Dispatcher Errors (deprecated) ---
-# Nothing raises these: the dispatcher reports failures through ExecutionStatus.
-# They stay importable, with a DeprecationWarning, until they are removed.
-
-
-class _DeprecatedDispatchError(LinguaError):
-    """Deprecated: nothing raises this; see ExecutionStatus."""
-
-    pass
-
-
-class _DeprecatedStepTimeoutError(_DeprecatedDispatchError):
-    """Raised when a capability step does not complete within the timeout."""
-
-    def __init__(self, capability_name: str, timeout_sec: float):
-        self.capability_name = capability_name
-        self.timeout_sec = timeout_sec
-        super().__init__(f"Step '{capability_name}' did not complete within {timeout_sec}s.")
-
-
-class _DeprecatedStepFailedError(_DeprecatedDispatchError):
-    """Raised when a capability step returns a failure result."""
-
-    def __init__(self, capability_name: str, reason: str = ""):
-        self.capability_name = capability_name
-        self.reason = reason
-        super().__init__(f"Step '{capability_name}' failed" + (f": {reason}" if reason else "."))
-
-
-class _DeprecatedRecoveryExhaustedError(_DeprecatedDispatchError):
-    """Raised when all recovery strategies have been exhausted for a failed step."""
-
-    def __init__(self, capability_name: str, strategies_tried: list):
-        self.capability_name = capability_name
-        self.strategies_tried = strategies_tried
-        super().__init__(
-            f"Recovery exhausted for '{capability_name}'. Tried: {', '.join(strategies_tried)}"
-        )
-
-
-_DEPRECATED = {
-    "DispatchError": _DeprecatedDispatchError,
-    "StepTimeoutError": _DeprecatedStepTimeoutError,
-    "StepFailedError": _DeprecatedStepFailedError,
-    "RecoveryExhaustedError": _DeprecatedRecoveryExhaustedError,
-}
-for _name, _cls in _DEPRECATED.items():
-    _cls.__name__ = _cls.__qualname__ = _name
-
-
-def __getattr__(name):
-    """Import the deprecated dispatch errors with a DeprecationWarning."""
-    if name in _DEPRECATED:
-        warnings.warn(
-            f"ros2_lingua_core.{name} is deprecated and will be removed: nothing raises it. "
-            "The dispatcher reports failures through ExecutionStatus.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return _DEPRECATED[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

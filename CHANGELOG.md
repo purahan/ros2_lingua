@@ -4,8 +4,14 @@ All notable changes to ros2_lingua. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
+0.3.0 makes grounding more reliable. The LLM is now asked for a plan that follows a schema, there is an evaluation to measure how well a model grounds instructions, and the default models are current again: the old Claude default no longer exists, and OpenAI shuts down `gpt-4o` on January 14, 2027. Plans have a length and time limit, nodes stop cleanly, C++ robots can serve actions, and the core is on PyPI.
+
 ### Upgrading from 0.2.0
 
+- **New default models**: `granite4.1:8b` for `OllamaBackend` and the mock demo (was `llama3.1`; run `ollama pull granite4.1:8b`), `claude-sonnet-5-6` for `AnthropicBackend` (`claude-sonnet-4-20250514` was retired in June 2026, so the old default fails), and `gpt-6.2-sol` for `OpenAIBackend` (`gpt-4o` shuts down on January 14, 2027). Plans may differ from before. To keep another model, set `llm_model` ([#94](https://github.com/purahan/ros2_lingua/issues/94)).
+- **Plans are now limited by default** to 20 steps and 600 seconds, through the grounding node and the dispatcher. If your robot runs longer plans, raise `max_plan_steps` and `max_plan_duration_sec`, or set them to `0` to turn the limits off. `GroundingEngine` used on its own is unchanged: its `max_plan_steps` defaults to `0` ([#104](https://github.com/purahan/ros2_lingua/issues/104)).
 - **The names deprecated in 0.2.0 are gone.** Importing `DispatchError`, `StepTimeoutError`, `StepFailedError` or `RecoveryExhaustedError` is now an `ImportError`, and `RecoveryConfig(abort_on_fallback_failure=...)` a `TypeError`. Nothing ever raised the errors or read the option, so delete them from your code ([#93](https://github.com/purahan/ros2_lingua/issues/93)).
 
 ### Added
@@ -18,8 +24,6 @@ All notable changes to ros2_lingua. The format follows [Keep a Changelog](https:
 
 ### Changed
 
-- **New default models**: `granite4.1:8b` for `OllamaBackend` and the mock demo (was `llama3.1`; run `ollama pull granite4.1:8b`), `claude-sonnet-5-6` for `AnthropicBackend` (`claude-sonnet-4-20250514` was retired in June 2026, so the old default fails), and `gpt-6.2-sol` for `OpenAIBackend` (`gpt-4o` shuts down on January 14, 2027). Plans may differ from before. To keep another model, set `llm_model` ([#94](https://github.com/purahan/ros2_lingua/issues/94)).
-- **Plans are now limited by default** to 20 steps and 600 seconds, through the grounding node and the dispatcher. If your robot runs longer plans, raise `max_plan_steps` and `max_plan_duration_sec`, or set them to `0` to turn the limits off. `GroundingEngine` used on its own is unchanged: its `max_plan_steps` defaults to `0` ([#104](https://github.com/purahan/ros2_lingua/issues/104)).
 - With structured output, the LLM can only name capabilities offered by the tag filter (the prompt already said so); before, a reply naming a registered capability outside the filter was accepted ([#95](https://github.com/purahan/ros2_lingua/issues/95)).
 
 ### Fixed
@@ -106,5 +110,6 @@ These still work in 0.2.0 but warn, and will be removed in 0.3.0 ([#86](https://
 
 First release: the capability schema, registry, backward-chaining grounding engine and LLM backends, ROS 2 grounding and dispatcher nodes, mock robot nodes, a CLI and a web dashboard.
 
+[0.3.0]: https://github.com/purahan/ros2_lingua/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/purahan/ros2_lingua/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/purahan/ros2_lingua/releases/tag/v0.1.0

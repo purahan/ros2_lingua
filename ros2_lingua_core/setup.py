@@ -10,7 +10,7 @@ REPO = "https://github.com/purahan/ros2_lingua"
 
 setup(
     name="ros2_lingua_core",
-    version="0.2.0",
+    version="0.3.0",
     description=(
         "Turn natural language instructions into checked plans of robot capabilities with an LLM"
     ),
